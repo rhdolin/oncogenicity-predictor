@@ -1,6 +1,6 @@
 # Oncogenicity Predictor v2 Design
 
-Status: **Implemented on branch `v2` (2026-12-04); pending release as v2.0.0.** Deviations from this design are listed at the end of section 7.
+Status: **Implemented in v2.0.0 (2026-12-04).** Deviations from this design are listed at the end of section 7.
 Last updated: 2026-12-02
 
 ## 1. Purpose
@@ -631,7 +631,7 @@ Do the non-scoring changes (step 3) before the scoring changes (step 4), especia
 - **OncoKB list is downloaded automatically** from OncoKB's public API (no key), so it is part of the monthly refresh rather than a manual step. The download (data version v7.8) adds roles for FOXO4 and FSTL3 compared with the MTB app's copy, so the ClinMAVE panel is 202 genes, not 201.
 - **Manifests are JSON** (`<file>.manifest.json`; ClinMAVE: `download-manifest.csv` plus a generated `SOURCE.md`), and writers only rewrite changed data.
 - **Sanity gate** added to every downloader (section 4, item 2a), decided during implementation.
-- **Version constant is `2.0.0-dev`** until release.
+- **Version constant was `2.0.0-dev`** during development, so the v2 evaluation outputs carry that label; set to `2.0.0` at release with no other code change since the evaluation run.
 - **`/summarizeEvidence` gains `annotationError`** (VEP failure causes), in addition to `tumorType` and `algorithmVersion`.
 - **Dual-role OVS1** does not apply when the supplied tumor type maps the gene to oncogene (5.1 clarification).
 - **ClinVar OS1/OM4 match on the record's title protein change**, and OM4 requires a missense candidate (pre-existing bug found in evaluation).
