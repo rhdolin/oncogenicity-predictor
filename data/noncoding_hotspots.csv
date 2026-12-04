@@ -1,0 +1,6 @@
+gene,region,grch38_chrom,grch38_pos,ref,alt,grch37_pos,transcript_hgvs,common_name,position_total_samples,same_change_samples,criterion_at_current_thresholds,source,snapshot_date
+TERT,promoter,chr5,1295113,G,A,1295228,NM_198253.3:c.-124C>T,C228T,995,965,OS3,"MSK-IMPACT 2017 (Zehir et al., Nat Med 2017) via cBioPortal API, study msk_impact_2017",2026-12-03
+TERT,promoter,chr5,1295135,G,A,1295250,NM_198253.3:c.-146C>T,C250T,285,284,OS3,"MSK-IMPACT 2017 (Zehir et al., Nat Med 2017) via cBioPortal API, study msk_impact_2017",2026-12-03
+TERT,promoter,chr5,1295127,GG,AA,1295242,NM_198253.3:c.-139_-138delinsTT,,21,16,OM3,"MSK-IMPACT 2017 (Zehir et al., Nat Med 2017) via cBioPortal API, study msk_impact_2017",2026-12-03
+TERT,promoter,chr5,1295113,GG,AA,1295228,NM_198253.3:c.-125_-124delinsTT,,995,15,OS3,"MSK-IMPACT 2017 (Zehir et al., Nat Med 2017) via cBioPortal API, study msk_impact_2017",2026-12-03
+TERT,promoter,chr5,1295113,G,T,1295228,NM_198253.3:c.-124C>A,C228A,995,13,OS3,"MSK-IMPACT 2017 (Zehir et al., Nat Med 2017) via cBioPortal API, study msk_impact_2017",2026-12-03
