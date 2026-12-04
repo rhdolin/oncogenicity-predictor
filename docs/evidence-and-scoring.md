@@ -279,7 +279,8 @@ For dual-role genes, optional `tumorType` can resolve whether the queried contex
 
 - ClinVar ESearch uses fielded queries built from gene plus protein tokens
 - Entrez `[varnam]` search is not treated as exact matching
-- returned ClinVar summaries are filtered locally against exact protein aliases before `OS1` or `OM4` is applied
+- returned ClinVar summaries are compared on the protein change in the record's title (its preferred transcript, normally MANE Select, e.g. `(p.Gly464Val)`), not on the `protein_change` alias list, which mixes residue numbers from every isoform
+- `OS1` requires the same one-letter protein change; `OM4` requires the ClinVar change to be a different missense change (not nonsense or synonymous) at the same residue
 - ClinVar lookup failure is treated as `not_available` for the affected rule path rather than as a neutral score `0`, unless CIViC establishes the variant
 
 ### Current CIViC Match Policy

@@ -15,6 +15,7 @@ import httpx
 from app.models.annotated_variant import AnnotatedVariant
 from app.models.prediction import EvidenceResult
 from app.models.tumor_types import TumorType
+from app.services.annotation.variant_annotator import AMINO_ACID_THREE_TO_ONE
 from app.services.evidence.civic_assertions import find_om4_assertions, find_os1_assertions
 from app.services.evidence.gene_roles import (
     GENE_ROLE_BOTH,
@@ -460,6 +461,7 @@ def _record_established_by(
             {
                 "matchedVariationId": clinvar_match["uid"],
                 "matchedProteinAliases": clinvar_match["proteinAliases"],
+                "matchedProteinChange": clinvar_match["proteinChange"],
                 "matchedOncogenicityClassification": clinvar_match["oncogenicityClassification"],
                 "matchedTitle": clinvar_match["title"],
             }
@@ -611,20 +613,45 @@ def _extract_three_letter_residue_token(hgvs_3letter: str | None) -> str | None:
     return f"{match.group(1)}{match.group(2)}"
 
 
+TITLE_PROTEIN_CHANGE_RE = re.compile(r"\(p\.([A-Z][a-z]{2})(\d+)([A-Z][a-z]{2}|=)\)\s*$")
+
+
+def _title_protein_change(title: object) -> str | None:
+    """One-letter protein change from a ClinVar title, e.g. "...(p.Glu339Ter)" -> "E339*".
+
+    ClinVar titles name the record's preferred transcript (normally MANE Select),
+    so this is comparable with our MANE protein change. The ``protein_change``
+    field is not used for matching: it lists aliases from every isoform, so a
+    residue number there can refer to a different position on another isoform.
+    """
+    if not isinstance(title, str):
+        return None
+    match = TITLE_PROTEIN_CHANGE_RE.search(title)
+    if not match:
+        return None
+    ref = AMINO_ACID_THREE_TO_ONE.get(match.group(1))
+    alt = "=" if match.group(3) == "=" else AMINO_ACID_THREE_TO_ONE.get(match.group(3))
+    if ref is None or alt is None:
+        return None
+    return f"{ref}{match.group(2)}{alt}"
+
+
 def _find_os1_match(summaries: dict[str, dict], query_change: str) -> dict | None:
+    """Same amino-acid change, compared on the ClinVar record's own (title) protein change."""
     for uid, summary in summaries.items():
         oncogenicity = _extract_oncogenicity_description(summary)
         if not _is_supported_somatic_oncogenicity(oncogenicity):
             continue
 
-        protein_aliases = _extract_protein_aliases(summary.get("protein_change"))
-        if query_change not in protein_aliases:
+        title_change = _title_protein_change(summary.get("title"))
+        if title_change != query_change:
             continue
 
         return {
             "uid": uid,
             "oncogenicityClassification": oncogenicity,
-            "proteinAliases": protein_aliases,
+            "proteinAliases": _extract_protein_aliases(summary.get("protein_change")),
+            "proteinChange": title_change,
             "title": summary.get("title"),
         }
 
@@ -632,6 +659,7 @@ def _find_os1_match(summaries: dict[str, dict], query_change: str) -> dict | Non
 
 
 def _find_om4_match(summaries: dict[str, dict], query_change: str | None) -> dict | None:
+    """A different missense change at the same residue (Horak OM4), on the record's title protein change."""
     query_substitution = _parse_one_letter_substitution(query_change)
     if query_substitution is None:
         return None
@@ -641,22 +669,22 @@ def _find_om4_match(summaries: dict[str, dict], query_change: str | None) -> dic
         if not _is_supported_somatic_oncogenicity(oncogenicity):
             continue
 
-        protein_aliases = _extract_protein_aliases(summary.get("protein_change"))
-        for alias in protein_aliases:
-            candidate_substitution = _parse_one_letter_substitution(alias)
-            if candidate_substitution is None:
-                continue
-            if (
-                candidate_substitution["ref"] == query_substitution["ref"]
-                and candidate_substitution["position"] == query_substitution["position"]
-                and candidate_substitution["alt"] != query_substitution["alt"]
-            ):
-                return {
-                    "uid": uid,
-                    "oncogenicityClassification": oncogenicity,
-                    "proteinAliases": protein_aliases,
-                    "title": summary.get("title"),
-                }
+        title_change = _title_protein_change(summary.get("title"))
+        candidate_substitution = _parse_one_letter_substitution(title_change)
+        if candidate_substitution is None or candidate_substitution["alt"] in {"*", "="}:
+            continue
+        if (
+            candidate_substitution["ref"] == query_substitution["ref"]
+            and candidate_substitution["position"] == query_substitution["position"]
+            and candidate_substitution["alt"] != query_substitution["alt"]
+        ):
+            return {
+                "uid": uid,
+                "oncogenicityClassification": oncogenicity,
+                "proteinAliases": _extract_protein_aliases(summary.get("protein_change")),
+                "proteinChange": title_change,
+                "title": summary.get("title"),
+            }
 
     return None
 

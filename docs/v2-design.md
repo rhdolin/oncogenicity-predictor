@@ -653,6 +653,14 @@ Do the non-scoring changes (step 3) before the scoring changes (step 4), especia
 
 If the real v2 results differ markedly from these expectations, treat it as a likely implementation bug to investigate, not a result to accept.
 
+**Findings from the first v2 run (Horak, 2026-12-04) and decisions:**
+
+- **ClinVar OS1/OM4 matched isoform aliases (pre-existing v1 bug; fixed 2026-12-04, decided by Bob).** ClinVar's `protein_change` field lists aliases from every isoform, so TP53 E339* (nonsense) carries the alias "E180*" from a shorter isoform, and OM4 fired for TP53 E180K. ClinVar records are now compared on the protein change in their title (preferred transcript, normally MANE Select), and OM4 requires a missense candidate, matching Horak's "different missense change at the same residue".
+- **Reference-list typo fixed (decided by Bob).** `variantListMaster.csv` had `NM_004333.6: c.1406G>A` (stray space), which ClinGen rejects; the v1 Horak list did not have the space.
+- **EZH2 dual-role outcome accepted as designed (decided by Bob).** OncoKB lists EZH2 as ONCOGENE_AND_TSG (the old dictionary: oncogene), so a splice-acceptor variant now receives OVS1 (Oncogenic, 10) where Horak has VUS. EZH2 acts as a tumor suppressor in myeloid neoplasms; this is an expected consequence of adopting OncoKB roles and the dual-role policy.
+- **Expected-results correction: CIViC.** BRAF D594N and V600K receive OS1 from CIViC, but both already had OS3 (hotspot), which OS1 suppresses, so their scores do not change. The pre-implementation simulation counted them as rescues; the CIViC estimate is 2 rescues in Horak, not 4.
+- **External data drift:** TP53 E180K's CADD changed from 1.1 (v1 run) to 26.8 (same code), an upstream Ensembl/CADD update, and ClinVar classifications have changed since the v1 run. Some differences between the runs are therefore not caused by v2.
+
 **Interpretation caveats:**
 
 - **ClinVar circularity:** ClinVar labels may derive partly from computational predictors, and ClinVar also feeds our predictive lane.

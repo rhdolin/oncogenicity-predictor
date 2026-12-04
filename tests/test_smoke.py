@@ -1905,6 +1905,50 @@ def _predictive_with_civic(monkeypatch: pytest.MonkeyPatch, index) -> dict:
     return body["oncogenicityEvidence"]["predictive"]
 
 
+def _predictive_with_clinvar(monkeypatch: pytest.MonkeyPatch, summaries: dict) -> dict:
+    monkeypatch.setattr(predictive, "search_clinvar_variation_ids", lambda query, retmax=100: list(summaries))
+    monkeypatch.setattr(predictive, "fetch_clinvar_summaries", lambda variation_ids: summaries)
+    body = client.get("/summarizeEvidence", params={"variant": "NM_004119.3:c.2073T>G"}).json()
+    return body["oncogenicityEvidence"]["predictive"]
+
+
+def test_clinvar_os1_ignores_aliases_from_other_isoforms(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The alias list contains F691L, but the record's own (title) change is at another position.
+    predictive_evidence = _predictive_with_clinvar(
+        monkeypatch,
+        {
+            "1": {
+                "protein_change": "F691L, F850L",
+                "oncogenicity_classification": {"description": "Oncogenic"},
+                "title": "NM_004119.3(FLT3):c.2550T>G (p.Phe850Leu)",
+            }
+        },
+    )
+    assert predictive_evidence["evidenceCode"] is None
+
+
+def test_clinvar_om4_requires_missense_candidate_at_same_residue(monkeypatch: pytest.MonkeyPatch) -> None:
+    nonsense = {
+        "1": {
+            "protein_change": "F691*",
+            "oncogenicity_classification": {"description": "Oncogenic"},
+            "title": "NM_004119.3(FLT3):c.2073T>A (p.Phe691Ter)",
+        }
+    }
+    assert _predictive_with_clinvar(monkeypatch, nonsense)["evidenceCode"] is None
+
+    missense = {
+        "2": {
+            "protein_change": "F691I",
+            "oncogenicity_classification": {"description": "Likely oncogenic"},
+            "title": "NM_004119.3(FLT3):c.2071T>A (p.Phe691Ile)",
+        }
+    }
+    predictive_evidence = _predictive_with_clinvar(monkeypatch, missense)
+    assert predictive_evidence["evidenceCode"] == "OM4"
+    assert predictive_evidence["matchedData"]["matchedProteinChange"] == "F691I"
+
+
 def test_os1_from_civic_assertion_on_same_protein_change(monkeypatch: pytest.MonkeyPatch) -> None:
     assertion = _civic_assertion("F691L")
     index = civic_assertions.CivicIndex(by_caid={}, by_change={("FLT3", "F691L"): (assertion,)}, by_residue={})
@@ -1945,7 +1989,7 @@ def test_os1_records_both_clinvar_and_civic(monkeypatch: pytest.MonkeyPatch) -> 
             "1": {
                 "protein_change": "F691L",
                 "oncogenicity_classification": {"description": "Oncogenic"},
-                "title": "FLT3 F691L",
+                "title": "NM_004119.3(FLT3):c.2073T>G (p.Phe691Leu)",
             }
         },
     )

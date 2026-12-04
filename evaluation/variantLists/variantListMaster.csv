@@ -1146,7 +1146,7 @@ NC_000007.14:g.140800442T>C,BRAF,https://www.medrxiv.org/content/10.1101/2024.10
 NC_000007.14:g.140801550G>A,BRAF,https://www.medrxiv.org/content/10.1101/2024.10.10.24315072v1.full (OncoVI algorithm),Likely Oncogenic,8,"[""OS2"", ""OM1"", ""OP1"", ""OP4""]",full,
 NC_000007.14:g.140924591G>A,BRAF,https://www.medrxiv.org/content/10.1101/2024.10.10.24315072v1.full (OncoVI algorithm),VUS,2,"[""OP1"", ""OP4""]",full,
 NC_000007.14:g.140924678C>G,BRAF,https://www.medrxiv.org/content/10.1101/2024.10.10.24315072v1.full (OncoVI algorithm),VUS,2,"[""OP1"", ""OP4""]",full,
-NM_004333.6: c.1406G>A,BRAF,https://pmc.ncbi.nlm.nih.gov/articles/PMC9081216/,Likely Oncogenic,7,"[""OS2"", ""OP4"", ""OP3"", ""OP1""]",full,
+NM_004333.6:c.1406G>A,BRAF,https://pmc.ncbi.nlm.nih.gov/articles/PMC9081216/,Likely Oncogenic,7,"[""OS2"", ""OP4"", ""OP3"", ""OP1""]",full,
 NM_004333.6:c.1208del,BRAF,https://pmc.ncbi.nlm.nih.gov/articles/PMC9081216/,VUS,1,"[""OP4""]",full,
 NM_004333.6:c.1333G>C,BRAF,https://pmc.ncbi.nlm.nih.gov/articles/PMC9081216/,VUS,2,"[""OP4"", ""OP1""]",full,
 NM_004333.6:c.1406G>C,BRAF,https://pmc.ncbi.nlm.nih.gov/articles/PMC9081216/,Likely Oncogenic,8,"[""OS2"", ""OM3"", ""OP4"", ""OP1""]",full,
