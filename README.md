@@ -166,7 +166,7 @@ Curated data snapshots are refreshed with these utilities. Each writes its data 
 | cBioPortal hotspot supplement, `data/hotspots_supplement.csv` | `python -m app.services.utilities.hotspot_supplement_builder` | `data/hotspots_supplement.csv.manifest.json` |
 | ClinGen OM1 domain table, `data/om1_clingen_domains_seed.csv` (run on demand and reviewed) | `python -m app.services.utilities.clingen_om1_seed_builder` | `data/om1_clingen_domains_seed.csv.manifest.json` |
 
-The OncoKB list, CIViC assertions, and hotspot supplement are v2 inputs that are not yet used by the scoring code (see `docs/v2-design.md`).
+The CIViC assertion snapshot is a v2 input that is not yet used by the scoring code (see `docs/v2-design.md`).
 
 The current computational pipeline is intentionally narrow:
 
@@ -177,7 +177,7 @@ The current computational pipeline is intentionally narrow:
 
 The bundled hotspot workbook at `data/hotspots_v2.xlsx` is sourced from Cancer Hotspots: https://www.cancerhotspots.org/#/home
 
-The current hotspot pipeline loads that workbook into an in-memory cache on first use. It applies the legacy `OS3`, `OM3`, and `OP3` thresholds using exact gene plus protein-event matching, with SNVs requiring exact amino-acid substitution agreement and indels limited to direct matches supported by the workbook's native representation.
+The current hotspot pipeline loads that workbook into an in-memory cache on first use. It applies the legacy `OS3`, `OM3`, and `OP3` thresholds using exact gene plus protein-event matching, with SNVs requiring exact amino-acid substitution agreement and indels limited to direct matches supported by the workbook's native representation. For SNVs, residue and same-change counts are each the higher of the workbook and the cBioPortal supplement (`data/hotspots_supplement.csv`), which adds hematologic cohorts and only supplies `OM3`/`OS3`. Recurrent TERT promoter variants are matched on genomic position from `data/noncoding_hotspots.csv`.
 
 The current OM1 pipeline uses the curated local ClinGen-derived table at `data/om1_clingen_domains_seed.csv`. Runtime evaluation is intentionally limited to rows with `rowStatus=ready`, requires a MANE Select transcript consequence with a localized protein-altering event and resolvable residue position or span, and applies `OM1` with score `2` when that event overlaps a curated critical domain interval.
 

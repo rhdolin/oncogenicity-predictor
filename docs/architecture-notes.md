@@ -54,7 +54,7 @@
 - Functional data: retained local ClinMAVE per-gene CSV exports, stored gzip-compressed
 - OM1 domain data: curated local ClinGen-derived MANE-anchored CSV intervals
 - Predictive data: VEP and ClinVar
-- Cancer hotspots
+- Cancer hotspots: the Cancer Hotspots workbook, a cBioPortal supplement (higher count wins, `OM3`/`OS3` only), and a TERT promoter non-coding table
 - Computational evidence: broad `OP1` support from high `CADD` or a SpliceAI-predicted splicing effect, plus missense-only `SBP1` benign concordance with `FATHMM-XF`
 
 Functional evidence uses exact MANE transcript HGVS matching against ClinMAVE `Identifier` values after local normalization of the ClinMAVE identifier string, with a protein-level fallback for missense variants (same amino-acid change on the same transcript accession). A lazy in-memory per-gene cache is used so the service reads one compressed ClinMAVE CSV on first use rather than preloading the full retained panel at startup.

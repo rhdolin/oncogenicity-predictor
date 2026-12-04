@@ -189,12 +189,14 @@ Low `CADD` alone does not trigger `SBP1`. Non-missense variants are not eligible
 
 ### Purpose
 
-The hotspots pipeline evaluates the bundled Cancer Hotspots workbook against transcript-level protein consequences.
+The hotspots pipeline evaluates the bundled Cancer Hotspots workbook, a cBioPortal hotspot supplement, and a small non-coding hotspot table against the variant.
 
 ### Current Data Source
 
 - local workbook: `data/hotspots_v2.xlsx`
 - source provenance: [Cancer Hotspots](https://www.cancerhotspots.org/#/home)
+- supplement: `data/hotspots_supplement.csv`, unique-patient counts per residue and per single-residue protein change from public cBioPortal cohorts, including hematologic cancers (built by `app/services/utilities/hotspot_supplement_builder.py`; cohorts and rules in its manifest). Only changes seen in at least 10 patients are kept
+- non-coding table: `data/noncoding_hotspots.csv`, recurrent TERT promoter variants with tumor-sample counts from MSK-IMPACT 2017
 
 ### Current Data Access Strategy
 
@@ -209,18 +211,20 @@ The hotspots pipeline evaluates the bundled Cancer Hotspots workbook against tra
 - SNVs require exact match on gene, amino-acid position, reference amino acid, and alternate amino acid
 - indels are supported only when the transcript consequence can be compared directly to the workbook's native event representation
 - there is no separate indel normalization layer beyond the current direct event matching
+- SNVs: the residue count (`mutationCount`) and the same-change count (`variantCount`) are each the higher of Cancer Hotspots and the supplement, not the sum (ties go to Cancer Hotspots); `matchedData.countSources` records which source supplied each count, alongside both sources' raw counts. The supplement contributes only when it contains the exact protein change; a supplement residue count alone creates no evidence. Indels use Cancer Hotspots only
+- non-coding variants: matched on the normalized GRCh38 genomic HGVS (e.g. `NC_000005.10:g.1295113G>A`, TERT C228T) before the gene-symbol requirement, since promoter variants normalize without a gene symbol
 
 ### Current Rule Mapping
 
 - `OS3` when hotspot `mutation_count >= 50` and exact protein-event `variant_count >= 10`, score `4`
 - `OM3` when exact protein-event `variant_count >= 10` but `OS3` does not apply, score `2`
-- `OP3` when exact protein-event `variant_count` is between `1` and `9`, score `1`
+- `OP3` when exact protein-event `variant_count` is between `1` and `9`, score `1`. `OP3` comes only from Cancer Hotspots, whose residues are statistically defined hotspots; the supplement and the non-coding table never supply `OP3`
 - else score `0`
 
 ### Current Availability Semantics
 
 - `not_available` when annotation failed
-- `not_available` when the normalized gene symbol is unavailable
+- `not_available` when the normalized gene symbol is unavailable and the variant is not in the non-coding table
 - `not_available` when the local hotspot workbook is missing or unreadable
 - `applied` score `0` when no transcript consequence yields a defensible hotspot match
 
