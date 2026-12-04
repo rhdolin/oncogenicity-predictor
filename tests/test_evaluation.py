@@ -287,3 +287,27 @@ def test_category_only_rows_require_blank_points_and_criteria() -> None:
 def test_full_rows_require_points_and_criteria() -> None:
     assert parse_reference_score("2", "full") == 2
     assert parse_criteria_list('["OP4"]', "full") == ["OP4"]
+
+
+def test_load_reference_rows_filters_by_source(tmp_path) -> None:
+    from evaluation.runEvaluation import load_reference_rows
+
+    path = tmp_path / "list.csv"
+    path.write_text(
+        "variant,gene,source,classification,points,criteria,referenceDetailLevel,comments\n"
+        "v1,G1,ClinVar,Oncogenic,,,category_only,\n"
+        "v2,G2,https://pmc.ncbi.nlm.nih.gov/articles/PMC9081216/,VUS,1,[],full,\n",
+        encoding="utf-8",
+    )
+    assert [row["variant"] for row in load_reference_rows(path)] == ["v1", "v2"]
+    assert [row["variant"] for row in load_reference_rows(path, "ClinVar")] == ["v1"]
+
+
+def test_output_paths_use_label_suffix(tmp_path) -> None:
+    from evaluation.runEvaluation import SOURCE_ALIASES, output_paths
+
+    paths = output_paths(tmp_path, "Horak")
+    assert paths["predictions"].name == "oncogenicityPredictions-vs-Horak.csv"
+    assert paths["metadata"].name == "evaluation-metadata-vs-Horak.json"
+    assert output_paths(tmp_path, None)["predictions"].name == "oncogenicityPredictions.csv"
+    assert SOURCE_ALIASES["Horak"] == "https://pmc.ncbi.nlm.nih.gov/articles/PMC9081216/"

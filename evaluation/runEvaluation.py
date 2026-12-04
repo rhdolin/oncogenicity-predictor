@@ -4,11 +4,26 @@ This script keeps the evaluation workflow local to the repository. It reads the
 selected reference set, runs the existing normalization/annotation/scoring
 pipeline for each variant, writes a flattened FHIR-based comparison table, and
 generates separate category-based and criteria-based metric summaries.
+
+Options choose the reference set (``--reference-set``, optionally filtered by
+its ``source`` column with ``--source``), the output folder (``--output-dir``),
+and a label added to the output file names (``--label Horak`` writes
+``oncogenicityPredictions-vs-Horak.csv`` and so on). Each run also writes an
+``evaluation-metadata`` JSON file recording the algorithm version, run date,
+reference set, row count, and curated-data snapshot dates.
+
+Examples:
+
+    python evaluation/runEvaluation.py
+    python evaluation/runEvaluation.py --reference-set evaluation/variantLists/variantListMaster.csv \
+        --source ClinVar --output-dir evaluation/output/v2 --label ClinVar
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
+import datetime as dt
 import json
 from pathlib import Path
 import sys
@@ -25,6 +40,8 @@ from app.services.normalization.variant_normalizer import VariantNormalizationEr
 from app.services.orchestration.single_variant_pipeline import (  # noqa: E402
     run_single_variant_evidence_summary_pipeline,
 )
+from app.services.data_snapshots import get_data_snapshots  # noqa: E402
+from app.version import ALGORITHM_VERSION  # noqa: E402
 
 
 REFERENCE_SET_PATH = EVALUATION_DIR / "variantLists" / "variantList.csv"
@@ -88,7 +105,10 @@ CLASSIFICATION_NORMALIZATION_MAP = {
 REFERENCE_DETAIL_LEVELS = {"full", "category_only"}
 
 
-def load_reference_rows(reference_set_path: Path = REFERENCE_SET_PATH) -> list[dict[str, str]]:
+def load_reference_rows(
+    reference_set_path: Path = REFERENCE_SET_PATH,
+    source: str | None = None,
+) -> list[dict[str, str]]:
     with reference_set_path.open(newline="", encoding="utf-8") as handle:
         reader = csv.DictReader(handle)
         missing_columns = [column for column in REFERENCE_FIELDNAMES if column not in (reader.fieldnames or [])]
@@ -99,6 +119,8 @@ def load_reference_rows(reference_set_path: Path = REFERENCE_SET_PATH) -> list[d
         for raw_row in reader:
             variant = (raw_row.get("variant") or "").strip()
             if not variant:
+                continue
+            if source is not None and (raw_row.get("source") or "").strip() != source:
                 continue
 
             rows.append(
@@ -567,17 +589,66 @@ def build_prediction_rows_with_progress(
     return prediction_rows
 
 
-def main() -> None:
-    reference_rows = load_reference_rows()
+SOURCE_ALIASES = {
+    "ClinVar": "ClinVar",
+    "Horak": "https://pmc.ncbi.nlm.nih.gov/articles/PMC9081216/",
+}
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run the reference-set evaluation.")
+    parser.add_argument("--reference-set", type=Path, default=REFERENCE_SET_PATH)
+    parser.add_argument(
+        "--source",
+        default=None,
+        help="Keep only rows whose source column equals this value (aliases: ClinVar, Horak).",
+    )
+    parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
+    parser.add_argument("--label", default=None, help="Suffix for output file names, e.g. Horak -> *-vs-Horak.csv.")
+    return parser.parse_args(argv)
+
+
+def output_paths(output_dir: Path, label: str | None) -> dict[str, Path]:
+    suffix = f"-vs-{label}" if label else ""
+    return {
+        "predictions": output_dir / f"oncogenicityPredictions{suffix}.csv",
+        "category": output_dir / f"metrics-category-based{suffix}.csv",
+        "score": output_dir / f"metrics-score-based{suffix}.csv",
+        "metadata": output_dir / f"evaluation-metadata{suffix}.json",
+    }
+
+
+def write_metadata(path: Path, reference_set: Path, source: str | None, rows: list[dict[str, object]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    metadata = {
+        "algorithmVersion": ALGORITHM_VERSION,
+        "runDate": dt.date.today().isoformat(),
+        "referenceSet": str(reference_set.resolve().relative_to(REPO_ROOT)) if reference_set.resolve().is_relative_to(REPO_ROOT) else str(reference_set),
+        "sourceFilter": source,
+        "rows": len(rows),
+        "predictionsUnavailable": sum(1 for row in rows if row["predictionUnavailable"]),
+        "dataSnapshots": get_data_snapshots(),
+    }
+    path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = parse_args(argv)
+    source = SOURCE_ALIASES.get(args.source, args.source) if args.source else None
+    paths = output_paths(args.output_dir, args.label)
+
+    reference_rows = load_reference_rows(args.reference_set, source)
     prediction_rows = build_prediction_rows_with_progress(reference_rows)
 
-    write_predictions_csv(prediction_rows)
+    write_predictions_csv(prediction_rows, paths["predictions"])
 
     category_metrics, category_confusion_matrix = generate_category_metrics(prediction_rows)
-    write_category_metrics(category_metrics, category_confusion_matrix)
+    write_category_metrics(category_metrics, category_confusion_matrix, paths["category"])
 
     score_metrics_overview, score_metrics_rows = generate_score_metrics(prediction_rows)
-    write_score_metrics(score_metrics_overview, score_metrics_rows)
+    write_score_metrics(score_metrics_overview, score_metrics_rows, paths["score"])
+
+    write_metadata(paths["metadata"], args.reference_set, source, prediction_rows)
 
     unavailable_count = sum(1 for row in prediction_rows if row["predictionUnavailable"])
     print(
@@ -585,9 +656,8 @@ def main() -> None:
         f"{unavailable_count} predictions were unavailable.",
         flush=True,
     )
-    print(f"Wrote {PREDICTIONS_OUTPUT_PATH}")
-    print(f"Wrote {CATEGORY_METRICS_OUTPUT_PATH}")
-    print(f"Wrote {SCORE_METRICS_OUTPUT_PATH}")
+    for path in paths.values():
+        print(f"Wrote {path}")
 
 
 if __name__ == "__main__":
