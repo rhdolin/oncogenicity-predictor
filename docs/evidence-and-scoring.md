@@ -516,7 +516,8 @@ Current rendering intent:
 
 - `Observation.code`: temporary code for oncogenicity prediction
 - `Observation.issued`: timestamp when the service generated the prediction
-- `Observation.extension`: custom extension carrying the originally submitted variant string in `valueString`
+- `Observation.extension`: custom extension carrying the originally submitted variant string in `valueString`; when `tumorType` was supplied, a second extension, `https://oncogenicity-predictor.example/fhir/StructureDefinition/tumor-type`, carries it in `valueString` (omitted otherwise; batch requests copy it onto every Observation)
+- `Observation.method`: `coding[0]` identifies the algorithm (`code` `oncogenicity-predictor`) and carries its version in `coding[0].version` (e.g. `2.0.0`); `text` is a human-readable form such as `OncogenicityPredictor v2.0.0 (https://github.com/rhdolin/oncogenicity-predictor)`. Clients should read the version from `coding[0].version`, not parse the text
 - `Observation.valueInteger`: overall numeric score when available
 - `Observation.interpretation`: final overall classification when available
 - `Observation.dataAbsentReason`: top-level unavailable-prediction signal when no evidence lanes are evaluable

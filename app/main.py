@@ -8,6 +8,7 @@ processing logic; that behavior lives in the route and service layers.
 from fastapi import FastAPI
 
 from app.api.routes import router as api_router
+from app.version import ALGORITHM_VERSION
 
 
 app = FastAPI(
@@ -28,7 +29,7 @@ app = FastAPI(
         "Click [here](https://github.com/rhdolin/oncogenicity-predictor) to see the github repo. "
         "Contact [info@Elimu.io](mailto:info@Elimu.io) for comments on this work."
     ),
-    version="0.1.0",
+    version=ALGORITHM_VERSION,
     openapi_tags=[
         {
             "name": "Public Interfaces",
@@ -52,13 +53,14 @@ app.include_router(api_router)
     "/",
     tags=["Service"],
     summary="Service overview",
-    description="Returns a minimal status payload with a link to the interactive API docs.",
+    description="Returns a minimal status payload with the algorithm version and a link to the interactive API docs.",
 )
 def root() -> dict:
     """Return a minimal service overview with a link to the interactive docs."""
     return {
         "service": "oncogenicity-predictor",
         "status": "ok",
+        "algorithmVersion": ALGORITHM_VERSION,
         "docs": "/docs",
     }
 
@@ -67,8 +69,8 @@ def root() -> dict:
     "/health",
     tags=["Service"],
     summary="Health check",
-    description="Returns a lightweight readiness response for uptime checks and Render health probes.",
+    description="Returns a lightweight readiness response, with the algorithm version, for uptime checks and Render health probes.",
 )
 def health() -> dict:
     """Return a lightweight readiness response for uptime checks."""
-    return {"status": "ok"}
+    return {"status": "ok", "algorithmVersion": ALGORITHM_VERSION}

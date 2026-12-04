@@ -136,8 +136,9 @@ Notes:
 
 - `GET /annotateVariant` currently returns `AnnotatedVariant`.
 - `GET /annotateVariant` is the explicit annotation-oriented single-variant endpoint.
-- `GET /summarizeEvidence` currently returns `OncogenicityPredictionSummary`.
-- Prediction endpoints currently return a single FHIR Observation-style object with `issued`, a custom extension carrying the submitted variant string exactly as provided (HGVS or SPDI), an overall score, a final classification, and only the score-contributing evidence components.
+- `GET /summarizeEvidence` currently returns `OncogenicityPredictionSummary`, which also echoes `algorithmVersion`, the supplied `tumorType` (or `null`), and `annotationError` (or `null`).
+- The algorithm version is defined once in `app/version.py` (`ALGORITHM_VERSION`) and used by the FastAPI/OpenAPI version, FHIR `Observation.method` (`coding[0].version` and `text`), the summary's `algorithmVersion`, and the `/` and `/health` responses. Development builds carry a `-dev` suffix.
+- Prediction endpoints currently return a single FHIR Observation-style object with `issued`, a custom extension carrying the submitted variant string exactly as provided (HGVS or SPDI), a `tumor-type` extension when `tumorType` was supplied, a versioned `method`, an overall score, a final classification, and only the score-contributing evidence components.
 - Batch prediction requests return a FHIR bundle with a list of FHIR observations, one per variant.
 - Prediction success/failure is currently expressed through the internal summary surface rather than by embedding the internal annotation result into the clinician-facing FHIR output.
 - FHIR rendering currently lives in `app/services/fhir/observation_builder.py` and is intentionally lightweight rather than profile-complete.

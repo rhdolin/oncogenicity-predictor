@@ -594,8 +594,8 @@ Do the non-scoring changes (step 3) before the scoring changes (step 4), especia
    - machine-readable manifests for each source (section 4)
 3. **Non-scoring changes:**
    - VEP retry with backoff and `Retry-After`; record the failure cause in `annotationError` and the evidence summary (5.5). **Done (2026-12-04)**
-   - echo `tumorType` in `/summarizeEvidence` and as a FHIR extension (section 3)
-   - single version constant used by FastAPI, `Observation.method`, `algorithmVersion`, `/` and `/health` (section 4)
+   - echo `tumorType` in `/summarizeEvidence` and as a FHIR extension (section 3). **Done (2026-12-04)**
+   - single version constant used by FastAPI, `Observation.method`, `algorithmVersion`, `/` and `/health` (section 4). **Done (2026-12-04):** `ALGORITHM_VERSION` in `app/version.py`, set to `2.0.0-dev` during development so no interim output is labelled as the release; evaluation output metadata is added with the evaluation output-directory option (step 7)
    - curated-data snapshot dates in `matchedData` and `/health` (section 4)
    - ~~ClinMAVE downloader: check that a gene exists before exporting; stop writing `genes.txt` (5.2)~~ done in step 2
 4. **Scoring changes:**
@@ -615,7 +615,7 @@ Do the non-scoring changes (step 3) before the scoring changes (step 4), especia
    - data manifests and `SOURCE.md` files for each curated source
    - Swagger/OpenAPI text in `app/api/routes.py`
    - this design doc: set status to "Implemented in v2.0.0" and note any deviations
-9. **Release:** `CHANGELOG.md` v2.0.0 entry, a GitHub Release for the `v2.0.0` tag, then deploy to Render (section 4).
+9. **Release:** set `ALGORITHM_VERSION` to `2.0.0`, `CHANGELOG.md` v2.0.0 entry, GitHub Releases for the `v1.0.0` and `v2.0.0` tags (decided 2026-12-04: both created at this step), then deploy to Render (section 4).
 10. **MTB app follow-ups** (section 12):
     - use the same OncoKB gene list version
     - read the predictor version from `Observation.method.coding[0].version`, not from the method text

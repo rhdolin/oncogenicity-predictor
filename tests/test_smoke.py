@@ -22,6 +22,7 @@ from app.services.evidence import predictive
 from app.services.normalization import variant_normalizer
 from app.services.scoring import apply_evidence_interaction_rules
 import gzip
+from app.version import ALGORITHM_VERSION
 
 
 def _write_gzip_text(path, text: str, encoding: str = "utf-8") -> None:
@@ -219,6 +220,12 @@ def test_root_exposes_docs() -> None:
 
     assert response.status_code == 200
     assert response.json()["docs"] == "/docs"
+    assert response.json()["algorithmVersion"] == ALGORITHM_VERSION
+
+
+def test_health_and_openapi_report_algorithm_version() -> None:
+    assert client.get("/health").json() == {"status": "ok", "algorithmVersion": ALGORITHM_VERSION}
+    assert client.get("/openapi.json").json()["info"]["version"] == ALGORITHM_VERSION
 
 
 def test_predict_single_returns_observation() -> None:
@@ -235,8 +242,15 @@ def test_predict_single_returns_observation() -> None:
     datetime.fromisoformat(body["issued"].replace("Z", "+00:00"))
     assert body["code"]["coding"][0]["code"] == "oncogenicity-prediction"
     assert body["method"] == {
-        "coding": [],
-        "text": "OncogenicityPredictor v1 (https://github.com/rhdolin/oncogenicity-predictor)",
+        "coding": [
+            {
+                "system": "https://oncogenicity-predictor.example/fhir/CodeSystem/temp-codes",
+                "version": ALGORITHM_VERSION,
+                "code": "oncogenicity-predictor",
+                "display": "OncogenicityPredictor",
+            }
+        ],
+        "text": f"OncogenicityPredictor v{ALGORITHM_VERSION} (https://github.com/rhdolin/oncogenicity-predictor)",
     }
     assert body["valueInteger"] == 2
     assert body["interpretation"][0]["coding"][0]["code"] == "VUS"
@@ -271,6 +285,58 @@ def test_predict_single_returns_observation() -> None:
         "CADD supports oncogenicity for this variant (PHRED 25.3; most severe consequence missense_variant)."
     )
     assert "dataAbsentReason" not in computational
+
+
+TUMOR_TYPE_EXTENSION = {
+    "url": "https://oncogenicity-predictor.example/fhir/StructureDefinition/tumor-type",
+    "valueString": "Breast Cancer",
+}
+
+
+def test_predict_single_echoes_tumor_type_extension_only_when_supplied() -> None:
+    with_tumor = client.get(
+        "/predictOncogenicity",
+        params={"variant": "NM_004119.3:c.2073T>G", "tumorType": "Breast Cancer"},
+    ).json()
+    without_tumor = client.get(
+        "/predictOncogenicity",
+        params={"variant": "NM_004119.3:c.2073T>G"},
+    ).json()
+
+    assert with_tumor["extension"][1] == TUMOR_TYPE_EXTENSION
+    assert len(with_tumor["extension"]) == 2
+    assert [ext["url"] for ext in without_tumor["extension"]] == [
+        "https://oncogenicity-predictor.example/fhir/StructureDefinition/submitted-variant"
+    ]
+    assert "tumor-type" not in str(with_tumor["component"])
+
+
+def test_predict_batch_copies_tumor_type_onto_every_observation() -> None:
+    body = client.post(
+        "/predictOncogenicity",
+        json={"variants": ["NM_004119.3:c.2073T>G", "NM_004119.3:c.2073T>G"], "tumorType": "Breast Cancer"},
+    ).json()
+
+    assert body["total"] == 2
+    for entry in body["entry"]:
+        assert TUMOR_TYPE_EXTENSION in entry["resource"]["extension"]
+
+
+def test_summarize_evidence_echoes_tumor_type_and_algorithm_version() -> None:
+    with_tumor = client.get(
+        "/summarizeEvidence",
+        params={"variant": "NM_004119.3:c.2073T>G", "tumorType": "Breast Cancer"},
+    ).json()
+    without_tumor = client.get(
+        "/summarizeEvidence",
+        params={"variant": "NM_004119.3:c.2073T>G"},
+    ).json()
+
+    assert with_tumor["tumorType"] == "Breast Cancer"
+    assert with_tumor["algorithmVersion"] == ALGORITHM_VERSION
+    assert without_tumor["tumorType"] is None
+    assert without_tumor["algorithmVersion"] == ALGORITHM_VERSION
+    assert without_tumor["annotationError"] is None
 
 
 def test_annotate_single_returns_annotated_variant() -> None:
