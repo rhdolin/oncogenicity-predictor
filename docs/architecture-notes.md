@@ -45,7 +45,7 @@
 - `basicAnnotation.transcriptConsequences` keeps only RefSeq transcript rows whose `transcript_id` starts with `NM_`.
 - Each retained transcript consequence currently includes `transcriptRefSeq`, `consequenceTerms`, `proteinStart`, `proteinEnd`, `aminoAcids`, `proteinHgvs`, `proteinEventType`, `rawProteinHgvs`, and `isManeSelect`.
 - `basicAnnotation.population` collapses co-located allele frequencies into `maxSubpopulationAf`, `maxSubpopulationLabel`, `maxOverallAf`, and `maxOverallLabel`.
-- `computationalAnnotation` is intentionally lean in v1 and currently includes `cadd`, `phyloP100wayVertebrate`, and `fathmmXfCoding`.
+- `computationalAnnotation` is intentionally lean and currently includes `cadd`, `phyloP100wayVertebrate`, `fathmmXfCoding`, and `spliceAi` (SpliceAI delta scores from VEP's `SpliceAI=1` option, taken from the MANE Select row first).
 - On annotation failure, the API still returns `AnnotatedVariant` with `normalizedVariant` populated, `annotationStatus="failed"`, `annotationError` populated, and both annotation sections set to `null`.
 
 ## Evidence Pipelines
@@ -55,7 +55,7 @@
 - OM1 domain data: curated local ClinGen-derived MANE-anchored CSV intervals
 - Predictive data: VEP and ClinVar
 - Cancer hotspots
-- Computational evidence: broad `OP1` support from high `CADD`, plus missense-only `SBP1` benign concordance with `FATHMM-XF`
+- Computational evidence: broad `OP1` support from high `CADD` or a SpliceAI-predicted splicing effect, plus missense-only `SBP1` benign concordance with `FATHMM-XF`
 
 Functional evidence currently uses exact MANE transcript HGVS matching against ClinMAVE `Identifier` values after local normalization of the ClinMAVE identifier string. A lazy in-memory per-gene cache is used so the service reads one compressed ClinMAVE CSV on first use rather than preloading the full retained panel at startup.
 

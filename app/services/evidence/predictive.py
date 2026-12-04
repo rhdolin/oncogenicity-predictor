@@ -47,6 +47,8 @@ OM2_SCORE = 2
 OM4_SCORE = 2
 SBP2_SCORE = -1
 SBP2_PHYLOP_THRESHOLD = 2.0
+# ClinGen SVI (Walker et al. 2023): SpliceAI max delta score <= 0.10 supports no splicing impact.
+SBP2_SPLICEAI_THRESHOLD = 0.10
 _last_ncbi_request_started_at = 0.0
 
 
@@ -152,6 +154,7 @@ def build_predictive_evidence(
     normalized_variant = annotated_variant.normalizedVariant
     consequence = annotated_variant.basicAnnotation.mostSevereConsequence
     phylo_p = annotated_variant.computationalAnnotation.phyloP100wayVertebrate
+    spliceai_max = annotated_variant.computationalAnnotation.spliceAi.maxDeltaScore
     gene = normalized_variant.geneSymbol
     gene_role = classify_base_gene_role(gene)
     resolved_gene_role = resolve_gene_role(gene, tumor_type)
@@ -172,6 +175,7 @@ def build_predictive_evidence(
         "tumorType": tumor_type,
         "mostSevereConsequence": consequence,
         "phyloP100wayVertebrate": phylo_p,
+        "spliceAiMaxDeltaScore": spliceai_max,
         "proteinChangeOneLetter": one_letter_change,
         "proteinChangeThreeLetter": three_letter_change,
         "residueTokenOneLetter": one_letter_residue,
@@ -278,17 +282,33 @@ def build_predictive_evidence(
                 )
             )
         elif phylo_p < SBP2_PHYLOP_THRESHOLD:
-            return EvidenceResult(
-                score=SBP2_SCORE,
-                evidenceCode="SBP2",
-                evidenceStatement=(
-                    f"Synonymous variant with low conservation scores in {gene or 'unknown gene'}."
-                ),
-                status="applied",
-                source="predictive",
-                matchedData=matched_data,
-                dataAbsentReason=None,
-            )
+            # Horak SBP2 also requires that splicing predictors show no impact.
+            # Without SpliceAI scores, fall back to the conservation-only check.
+            if spliceai_max is None:
+                matched_data["sbp2SplicingCheck"] = "spliceai_unavailable"
+                statement = (
+                    f"Synonymous variant with low conservation scores in {gene or 'unknown gene'} "
+                    "(SpliceAI unavailable; splicing impact not assessed)."
+                )
+            elif spliceai_max <= SBP2_SPLICEAI_THRESHOLD:
+                matched_data["sbp2SplicingCheck"] = "no_predicted_impact"
+                statement = (
+                    f"Synonymous variant with low conservation scores and no predicted splicing impact "
+                    f"in {gene or 'unknown gene'} (SpliceAI max delta score {spliceai_max:.2f})."
+                )
+            else:
+                matched_data["sbp2SplicingCheck"] = "predicted_impact"
+                statement = None
+            if statement is not None:
+                return EvidenceResult(
+                    score=SBP2_SCORE,
+                    evidenceCode="SBP2",
+                    evidenceStatement=statement,
+                    status="applied",
+                    source="predictive",
+                    matchedData=matched_data,
+                    dataAbsentReason=None,
+                )
 
     if consequence == "missense_variant":
         if not gene or not one_letter_residue:

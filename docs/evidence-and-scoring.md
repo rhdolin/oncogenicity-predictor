@@ -141,7 +141,7 @@ This means the current v1 policy treats both of these as `OP4`:
 
 ### Purpose
 
-The computational pipeline applies a narrow rule set using Ensembl VEP-exposed `CADD` and `FATHMM-XF` annotations.
+The computational pipeline applies a narrow rule set using Ensembl VEP-exposed `CADD`, `SpliceAI`, and `FATHMM-XF` annotations.
 
 ### Current Upstream Inputs
 
@@ -152,12 +152,14 @@ The current annotation step populates:
 - `computationalAnnotation.fathmmXfCoding.prediction`
 - `computationalAnnotation.fathmmXfCoding.score`
 - `computationalAnnotation.fathmmXfCoding.rankscore`
+- `computationalAnnotation.spliceAi.maxDeltaScore` (maximum of the SpliceAI acceptor/donor gain/loss delta scores)
 - `basicAnnotation.mostSevereConsequence`
 
 These values currently come from Ensembl REST VEP with:
 
 - `CADD=true`
 - `dbNSFP=ALL`
+- `SpliceAI=1` (precomputed scores: SNVs, 1-base insertions, deletions up to 4 bases; larger indels have none)
 
 The implementation extracts the needed `FATHMM-XF` fields from the returned `dbNSFP` payload because explicit field requests proved unreliable for this repository.
 
@@ -169,7 +171,7 @@ The implementation extracts the needed `FATHMM-XF` fields from the returned `dbN
 
 ### Current Rule Mapping
 
-- `OP1` when `CADD PHRED >= 15`, including non-missense variants
+- `OP1` when `CADD PHRED >= 15` or SpliceAI max delta score `>= 0.20` (ClinGen SVI threshold supporting a splicing effect, Walker et al. 2023), including non-missense variants. It is a single `OP1` (+1) whichever lines fire; `matchedData.op1Lines` lists them (`CADD`, `SpliceAI`). Without SpliceAI scores, `OP1` uses CADD alone. Because `OP1` is evaluated first, a predicted splicing effect also prevents `SBP1`
 - `SBP1` when all of the following are true:
 - `mostSevereConsequence == "missense_variant"`
 - `CADD PHRED < 15`
@@ -180,7 +182,7 @@ Low `CADD` alone does not trigger `SBP1`. Non-missense variants are not eligible
 ### Current Availability Semantics
 
 - `not_available` when annotation failed
-- `not_available` when `CADD` is unavailable
+- `not_available` when `CADD` is unavailable, unless the SpliceAI line applies `OP1`
 - `applied` score `0` when computational data was sufficient to evaluate the implemented rule set but no code fired
 
 ## Hotspots Pipeline
@@ -237,6 +239,7 @@ The current implementation depends on:
 - `normalizedVariant.protein.hgvs_3letter`
 - `basicAnnotation.mostSevereConsequence`
 - `computationalAnnotation.phyloP100wayVertebrate`
+- `computationalAnnotation.spliceAi.maxDeltaScore`
 - optional `tumorType`
 - local gene-role metadata in `data/_Dict_Gene.csv`
 - ClinVar E-utilities search and summary lookups
@@ -261,7 +264,7 @@ Most genes resolve directly from `data/_Dict_Gene.csv` as oncogene, tumor suppre
 - `OVS1`, score `8`: null variant in a resolved tumor suppressor gene context
 - `OS1`, score `4`: same amino acid change as a previously established somatic oncogenic ClinVar variant
 - `OM2`, score `2`: in-frame insertion or deletion in a resolved oncogene or tumor suppressor gene context, or `stop_lost` in a resolved tumor suppressor gene context
-- `SBP2`, score `-1`: synonymous variant with `phyloP100wayVertebrate < 2.0` (conservation score)
+- `SBP2`, score `-1`: synonymous variant with `phyloP100wayVertebrate < 2.0` (conservation score) and SpliceAI max delta score `<= 0.10` (ClinGen SVI threshold for no splicing impact). Horak's SBP2 requires that splicing predictors show no impact. If SpliceAI is unavailable, `SBP2` uses the conservation check alone; `matchedData.sbp2SplicingCheck` records `no_predicted_impact`, `predicted_impact` (SBP2 not applied), or `spliceai_unavailable`
 - `OM4`, score `2`: missense variant at an amino-acid residue where a different missense variant is established as somatic oncogenic in ClinVar
 
 ### Current ClinVar Match Policy

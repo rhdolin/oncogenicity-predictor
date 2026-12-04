@@ -22,6 +22,7 @@ from ...models.annotated_variant import (
     ComputationalAnnotation,
     FathmmXfCodingAnnotation,
     PopulationSummary,
+    SpliceAiAnnotation,
     TranscriptConsequence,
 )
 from ...models.normalized_variant import NormalizedVariant
@@ -170,6 +171,7 @@ def annotate_variant(normalized_variant: NormalizedVariant) -> AnnotatedVariant:
                 "phylop100way_vertebrate",
             ),
             fathmmXfCoding=_extract_fathmm_xf_coding_annotation(transcript_rows),
+            spliceAi=_extract_spliceai_annotation(transcript_rows),
         ),
     )
 
@@ -222,6 +224,9 @@ def _fetch_vep_record_for_query(query_value: str) -> tuple[dict | None, Annotati
                     "hgvs": "1",
                     "refseq": "true",
                     "mane": "1",
+                    # SpliceAI delta scores (precomputed set: SNVs, 1-base
+                    # insertions, deletions up to 4 bases).
+                    "SpliceAI": "1",
                 },
                 headers={"Accept": "application/json"},
                 timeout=VEP_TIMEOUT_SECONDS,
@@ -460,6 +465,23 @@ def _extract_fathmm_xf_coding_annotation(transcript_rows: list[dict]) -> FathmmX
         score=_extract_first_predictor_value(transcript_rows, "fathmm-xf_coding_score"),
         rankscore=_extract_first_predictor_value(transcript_rows, "fathmm-xf_coding_rankscore"),
     )
+
+
+def _extract_spliceai_annotation(transcript_rows: list[dict]) -> SpliceAiAnnotation:
+    """Extract SpliceAI delta scores from the first prioritized row that carries them."""
+    for row in _iter_prioritized_transcript_rows(transcript_rows):
+        spliceai = row.get("spliceai")
+        if not isinstance(spliceai, dict):
+            continue
+        scores = {
+            field: float(spliceai[key]) if isinstance(spliceai.get(key), (int, float)) else None
+            for field, key in (("dsAg", "DS_AG"), ("dsAl", "DS_AL"), ("dsDg", "DS_DG"), ("dsDl", "DS_DL"))
+        }
+        present = [value for value in scores.values() if value is not None]
+        if not present:
+            continue
+        return SpliceAiAnnotation(**scores, maxDeltaScore=max(present))
+    return SpliceAiAnnotation()
 
 
 def _extract_first_predictor_value(transcript_rows: list[dict], key: str) -> float | None:

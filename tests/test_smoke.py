@@ -2212,9 +2212,125 @@ def test_predictive_sbp2_applies_for_low_phylo_p_synonymous_variant() -> None:
     assert predictive_evidence["score"] == -1
     assert predictive_evidence["evidenceCode"] == "SBP2"
     assert predictive_evidence["evidenceStatement"] == (
-        "Synonymous variant with low conservation scores in FLT3."
+        "Synonymous variant with low conservation scores in FLT3 (SpliceAI unavailable; splicing impact not assessed)."
     )
     assert predictive_evidence["matchedData"]["phyloP100wayVertebrate"] == 1.2
+    assert predictive_evidence["matchedData"]["sbp2SplicingCheck"] == "spliceai_unavailable"
+
+
+def _summarize_with_vep_record(record: dict, variant: str = "NM_004119.3:c.2073T>C") -> dict:
+    monkeypatch_context = pytest.MonkeyPatch()
+    monkeypatch_context.setattr(variant_annotator, "fetch_vep_annotation_record", lambda normalized_variant: record)
+    try:
+        response = client.get("/summarizeEvidence", params={"variant": variant})
+    finally:
+        monkeypatch_context.undo()
+    assert response.status_code == 200
+    return response.json()
+
+
+def _vep_record_with(transcript_overrides: dict, consequence: str = "missense_variant") -> dict:
+    return {
+        **VEP_SAMPLE_RECORD,
+        "most_severe_consequence": consequence,
+        "transcript_consequences": [
+            {**VEP_SAMPLE_RECORD["transcript_consequences"][0], "consequence_terms": [consequence], **transcript_overrides}
+        ],
+    }
+
+
+def _spliceai(max_score: float) -> dict:
+    return {"DS_AG": 0.0, "DS_AL": 0.01, "DS_DG": 0.0, "DS_DL": max_score, "DP_AG": 1, "DP_AL": 2, "DP_DG": 3, "DP_DL": 4, "SYMBOL": "FLT3"}
+
+
+SYNONYMOUS_OVERRIDES = {"hgvsp": "NP_004110.2:p.Phe691=", "phylop100way_vertebrate": 1.2, "cadd_phred": 10.1, "cadd_raw": 0.1}
+
+
+def test_spliceai_scores_are_extracted_into_computational_annotation() -> None:
+    record = _vep_record_with({"spliceai": _spliceai(0.58)})
+    monkeypatch_context = pytest.MonkeyPatch()
+    monkeypatch_context.setattr(variant_annotator, "fetch_vep_annotation_record", lambda normalized_variant: record)
+    try:
+        body = client.get("/annotateVariant", params={"variant": "NM_004119.3:c.2073T>G"}).json()
+    finally:
+        monkeypatch_context.undo()
+    assert body["computationalAnnotation"]["spliceAi"] == {
+        "dsAg": 0.0,
+        "dsAl": 0.01,
+        "dsDg": 0.0,
+        "dsDl": 0.58,
+        "maxDeltaScore": 0.58,
+    }
+
+
+def test_sbp2_applies_when_spliceai_predicts_no_splicing_impact() -> None:
+    body = _summarize_with_vep_record(
+        _vep_record_with({**SYNONYMOUS_OVERRIDES, "spliceai": _spliceai(0.05)}, "synonymous_variant")
+    )
+    predictive = body["oncogenicityEvidence"]["predictive"]
+    assert predictive["evidenceCode"] == "SBP2"
+    assert predictive["score"] == -1
+    assert predictive["evidenceStatement"] == (
+        "Synonymous variant with low conservation scores and no predicted splicing impact in FLT3 "
+        "(SpliceAI max delta score 0.05)."
+    )
+    assert predictive["matchedData"]["sbp2SplicingCheck"] == "no_predicted_impact"
+
+
+def test_sbp2_blocked_when_spliceai_exceeds_no_impact_threshold() -> None:
+    body = _summarize_with_vep_record(
+        _vep_record_with({**SYNONYMOUS_OVERRIDES, "spliceai": _spliceai(0.15)}, "synonymous_variant")
+    )
+    predictive = body["oncogenicityEvidence"]["predictive"]
+    assert predictive["evidenceCode"] is None
+    assert predictive["score"] == 0
+    assert predictive["matchedData"]["sbp2SplicingCheck"] == "predicted_impact"
+    assert predictive["matchedData"]["spliceAiMaxDeltaScore"] == 0.15
+    # 0.15 is between the thresholds: neither SBP2 nor the OP1 splicing line.
+    assert body["oncogenicityEvidence"]["computational"]["evidenceCode"] is None
+
+
+def test_op1_applies_from_spliceai_when_cadd_is_low() -> None:
+    body = _summarize_with_vep_record(
+        _vep_record_with({**SYNONYMOUS_OVERRIDES, "spliceai": _spliceai(0.20)}, "synonymous_variant")
+    )
+    computational = body["oncogenicityEvidence"]["computational"]
+    assert computational["evidenceCode"] == "OP1"
+    assert computational["score"] == 1
+    assert computational["matchedData"]["op1Lines"] == ["SpliceAI"]
+    assert computational["evidenceStatement"] == (
+        "SpliceAI predicts a splicing effect for this variant "
+        "(max delta score 0.20; CADD PHRED 10.1; most severe consequence synonymous_variant)."
+    )
+
+
+def test_op1_records_both_lines_and_prevents_sbp1() -> None:
+    body = _summarize_with_vep_record(
+        _vep_record_with({"spliceai": _spliceai(0.9)}), variant="NM_004119.3:c.2073T>G"
+    )
+    computational = body["oncogenicityEvidence"]["computational"]
+    assert computational["evidenceCode"] == "OP1"
+    assert computational["matchedData"]["op1Lines"] == ["CADD", "SpliceAI"]
+
+    low_cadd_benign = _summarize_with_vep_record(
+        _vep_record_with({"cadd_phred": 5.0, "fathmm-xf_coding_pred": "N", "spliceai": _spliceai(0.5)}),
+        variant="NM_004119.3:c.2073T>G",
+    )
+    computational = low_cadd_benign["oncogenicityEvidence"]["computational"]
+    assert computational["evidenceCode"] == "OP1"
+    assert computational["matchedData"]["op1Lines"] == ["SpliceAI"]
+
+
+def test_op1_from_spliceai_applies_even_without_cadd() -> None:
+    overrides = {"spliceai": _spliceai(0.3)}
+    record = _vep_record_with(overrides)
+    for row in record["transcript_consequences"]:
+        row.pop("cadd_phred", None)
+        row.pop("cadd_raw", None)
+    body = _summarize_with_vep_record(record, variant="NM_004119.3:c.2073T>G")
+    computational = body["oncogenicityEvidence"]["computational"]
+    assert computational["evidenceCode"] == "OP1"
+    assert computational["evidenceStatement"].endswith("CADD unavailable; most severe consequence missense_variant).")
 
 
 def test_predict_single_returns_hotspot_component_when_hotspot_matches() -> None:

@@ -109,6 +109,7 @@ The current annotation payload from `GET /annotateVariant` includes:
 - `computationalAnnotation.cadd`
 - `computationalAnnotation.phyloP100wayVertebrate`
 - `computationalAnnotation.fathmmXfCoding`
+- `computationalAnnotation.spliceAi` (SpliceAI delta scores `dsAg`, `dsAl`, `dsDg`, `dsDl` and `maxDeltaScore`, when VEP provides them)
 
 The embedded normalized payload can include:
 
@@ -169,9 +170,10 @@ The OncoKB list, CIViC assertions, and hotspot supplement are v2 inputs that are
 
 The current computational pipeline is intentionally narrow:
 
-- `OP1` is applied when `CADD PHRED >= 15`, including non-missense variants with usable CADD annotation
+- `OP1` is applied when `CADD PHRED >= 15` or the SpliceAI max delta score is `>= 0.20` (predicted splicing effect), including non-missense variants; `matchedData.op1Lines` records which line fired
 - `SBP1` is applied only for missense variants when `CADD PHRED < 15` and `FATHMM-XF` is concordantly benign or neutral
-- `FATHMM-XF` values currently come from Ensembl REST VEP `dbNSFP` fields such as `fathmm-xf_coding_pred`
+- `FATHMM-XF` values currently come from Ensembl REST VEP `dbNSFP` fields such as `fathmm-xf_coding_pred`; SpliceAI scores come from VEP's `SpliceAI=1` option (precomputed for SNVs, 1-base insertions, and deletions up to 4 bases)
+- `SBP2` (predictive lane) requires a synonymous variant with `phyloP < 2.0` and a SpliceAI max delta score `<= 0.10` (no predicted splicing impact); without SpliceAI scores it falls back to the conservation-only check and records that splicing was not assessed
 
 The bundled hotspot workbook at `data/hotspots_v2.xlsx` is sourced from Cancer Hotspots: https://www.cancerhotspots.org/#/home
 

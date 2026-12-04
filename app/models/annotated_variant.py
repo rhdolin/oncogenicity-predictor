@@ -47,6 +47,16 @@ class CaddAnnotation(BaseModel):
     raw: float | None = None
 
 
+class SpliceAiAnnotation(BaseModel):
+    """SpliceAI delta scores (0-1) from Ensembl VEP: acceptor/donor gain and loss."""
+
+    dsAg: float | None = None
+    dsAl: float | None = None
+    dsDg: float | None = None
+    dsDl: float | None = None
+    maxDeltaScore: float | None = None
+
+
 class FathmmXfCodingAnnotation(BaseModel):
     prediction: str | None = None
     score: float | None = None
@@ -57,6 +67,7 @@ class ComputationalAnnotation(BaseModel):
     cadd: CaddAnnotation = Field(default_factory=CaddAnnotation)
     phyloP100wayVertebrate: float | None = None
     fathmmXfCoding: FathmmXfCodingAnnotation = Field(default_factory=FathmmXfCodingAnnotation)
+    spliceAi: SpliceAiAnnotation = Field(default_factory=SpliceAiAnnotation)
 
 
 class AnnotationQueryFailure(BaseModel):

@@ -103,6 +103,8 @@ Why this has limited effect, from the 22 splice-region, 5th-base, synonymous, an
 - In the computational lane, add the SpliceAI ≥ 0.20 line to OP1 and record which line fired.
 - Check whether `SpliceAI=1` noticeably increases VEP response time.
 
+**Implemented (2026-12-04).** As outlined above. Details: scores are taken from the first prioritized transcript row carrying them (MANE Select first), as for CADD; if CADD is missing but SpliceAI ≥ 0.20, OP1 still applies (otherwise a missing CADD remains `not_available`, as in v1); `matchedData.sbp2SplicingCheck` records `no_predicted_impact`, `predicted_impact`, or `spliceai_unavailable`. Response time: cold VEP requests were slow with or without SpliceAI (12–23 s); warm requests took 0–1.3 s longer with `SpliceAI=1`, so no meaningful increase.
+
 ### Expected effect
 
 Small on evaluation metrics:
@@ -599,7 +601,7 @@ Do the non-scoring changes (step 3) before the scoring changes (step 4), especia
    - curated-data snapshot dates in `matchedData` and `/health` (section 4). **Done (2026-12-04):** `matchedData.dataSnapshots` per lane, `dataSnapshots` in `/health`. Manifests were added for the Cancer Hotspots workbook, `op2_rules.csv`, and `_Dict_Gene.csv`, whose original download dates were never recorded, so their snapshot date is the date they entered the repository (stated in each manifest). Sources added in step 4 join this list as they are wired in. The optional staleness flag was not implemented
    - ~~ClinMAVE downloader: check that a gene exists before exporting; stop writing `genes.txt` (5.2)~~ done in step 2
 4. **Scoring changes:**
-   - SpliceAI: add `SpliceAI=1` to VEP, the SBP2 check (≤ 0.10), and the OP1 splicing line (≥ 0.20) (section 2)
+   - SpliceAI: add `SpliceAI=1` to VEP, the SBP2 check (≤ 0.10), and the OP1 splicing line (≥ 0.20) (section 2). **Done (2026-12-04)**
    - gene roles from OncoKB, replacing the dictionary roles; dual-role OVS1 policy (5.1)
    - functional lane: protein-level matching fallback, reading compressed ClinMAVE files (5.2)
    - hotspot lane: use the higher count of Cancer Hotspots and the supplement (OM3/OS3 only), plus the TERT non-coding table matched on genomic position (5.4, 5.7)
