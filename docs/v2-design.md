@@ -25,7 +25,7 @@ Related documents: [evidence-and-scoring.md](evidence-and-scoring.md), [architec
 | SBP1 (−1) | missense and CADD < 15 and FATHMM-XF benign/neutral | unchanged. A variant with SpliceAI ≥ 0.20 now gets OP1, which is evaluated first, so SBP1 cannot fire for it |
 | **OVS1** (+8) for dual-role genes | null variant in a gene marked both oncogene and TSG requires `tumorType` to resolve; only GATA3 is mapped, so OVS1 is usually `not_available` | null variant in a dual-role gene is treated as acting through its TSG role, so OVS1 applies without `tumorType` (section 5.1) |
 | OS1 / OM4 "established oncogenic" source | ClinVar somatic oncogenicity (Oncogenic / Likely Oncogenic) | ClinVar **or** a CIViC oncogenicity assertion (Accepted or Submitted; Oncogenic / Likely Oncogenic) (section 5.8) |
-| Functional lane matching | exact MANE transcript HGVS only; 26-gene ClinMAVE panel | exact match, then a protein-level fallback for missense; 201-gene panel (section 5.2) |
+| Functional lane matching | exact MANE transcript HGVS only; 26-gene ClinMAVE panel | exact match, then a protein-level fallback for missense; 202-gene panel (section 5.2) |
 | **Gene roles** (oncogene / TSG / both) | `data/_Dict_Gene.csv` role columns, compiled from several sources with untracked provenance | OncoKB Cancer Gene List (`data/OncoKB_CancerGeneList.tsv`), with a provenance manifest; affects OVS1, OM2, and the functional lane (section 5.1) |
 | Other evidence lanes | — | unchanged, unless further section 5 items are adopted |
 | Score → classification thresholds | — | unchanged |
@@ -201,9 +201,10 @@ A result cannot be reliably tied to the rules that produced it.
 1. **One refresh command.** A single script (e.g. `python -m app.services.utilities.refresh_data`) runs every source's downloader (ClinMAVE, CIViC assertions, OncoKB list, others where possible). It includes only plain downloads; sources that need further processing, such as the ClinGen OM1 domain builder, are excluded so the monthly process can run unattended and updates each manifest's snapshot date.
 2. **Scheduled refresh with review.** A monthly GitHub Actions job runs the refresh command. If any data changed, it opens a pull request with the data diffs and a draft changelog entry, to be reviewed and merged as a minor version. If nothing changed, nothing happens.
 3. **Visible staleness.** `GET /health` and `GET /summarizeEvidence` report each source's snapshot date. Optionally, the service flags any source older than a set age (e.g. 90 days).
-4. **Sources that can't be automated.** Some sources may need a manual step, e.g. the OncoKB list (website download) or the static Cancer Hotspots workbook. For these, the scheduled job's pull request includes a reminder to check and refresh them by hand.
+4. **Sources that can't be automated.** Some sources may need a manual step, e.g. the static Cancer Hotspots workbook. For these, the scheduled job's pull request includes a reminder to check and refresh them by hand. (The OncoKB list turned out to be downloadable from OncoKB's public API without a key, so it is automated; 2026-12-04.)
+5. **Manifest format (implemented 2026-12-04).** Each source keeps a machine-readable manifest next to its data, `<file>.manifest.json` (ClinMAVE: `download-manifest.csv` plus a generated `SOURCE.md`), with source URL, snapshot date, source version where one exists, and checksum, so the service can read snapshot dates. Writers only rewrite data whose content changed, keeping the previous snapshot date otherwise, so a refresh with no new data leaves the repository unchanged and the scheduled job opens no pull request.
 
-**Data size.** ClinMAVE is the only large curated dataset: the 201 per-gene CSVs total ~231 MB. Store them gzip-compressed (`variants.<GENE>.csv.gz`, ~13 MB total) and have the functional lane read the compressed files directly, so clones, deploys, and refresh history stay small. Revisit Git LFS only if the data grows substantially.
+**Data size.** ClinMAVE is the only large curated dataset: the per-gene CSVs total ~231 MB. Store them gzip-compressed (`variants.<GENE>.csv.gz`, ~12 MB total; done 2026-12-04) and have the functional lane read the compressed files directly, so clones, deploys, and refresh history stay small. Revisit Git LFS only if the data grows substantially.
 
 **v2.0.0 contents:**
 
@@ -234,7 +235,7 @@ A result cannot be reliably tied to the rules that produced it.
     ### Data
     - Gene roles now come from the OncoKB Cancer Gene List (download date YYYY-MM-DD), replacing the previous dictionary roles.
     - OS1/OM4: CIViC oncogenicity assertions (Accepted or Submitted; Oncogenic / Likely Oncogenic) now count as established oncogenic, alongside ClinVar.
-    - Functional lane: protein-level matching fallback for missense variants; ClinMAVE panel expanded from 26 to 201 genes.
+    - Functional lane: protein-level matching fallback for missense variants; ClinMAVE panel expanded from 26 to 202 genes.
     - ClinMAVE snapshot: YYYY-MM-DD.
 
     ## [1.0.0] - YYYY-MM-DD
@@ -265,6 +266,7 @@ Candidate changes:
   - The list is already used by the MTB app. Its `Gene Type` column maps directly to our roles: `ONCOGENE` → oncogene, `TSG` → TSG, `ONCOGENE_AND_TSG` → both (OVS1 via the dual-role policy). `NEITHER`, `INSUFFICIENT_EVIDENCE`, or blank → no role.
   - **No conditions attached** to OncoKB's permission.
   - **Provenance:**
+    - **Done (2026-12-04):** downloaded from OncoKB's public API (`/api/v1/utils/cancerGeneList.txt`), data version v7.8 (2026-11-25), 860 oncogene/TSG/both genes; manifest `data/OncoKB_CancerGeneList.tsv.manifest.json`; downloader `app/services/utilities/oncokb_gene_list.py`. Compared with the MTB app's copy used for the 2026-12-03 builds, it adds roles for FOXO4 (TSG) and FSTL3 (oncogene). FOXO4 was added to the ClinMAVE panel (now 202 genes) and both genes to the OM1 table (no ClinGen spec); neither reaches the hotspot supplement threshold. The MTB app should move to the same file (section 12).
     - Store the file unmodified as `data/OncoKB_CancerGeneList.tsv`, the same name as in the MTB app, so its source is clear from the name.
     - Add a small manifest next to it recording the source URL, download date, and OncoKB data version (if shown on the download page). Also record a checksum of the file, so any later edit is detectable.
     - Surface the snapshot date in `matchedData` wherever a role drives a rule, per the curated-data snapshot policy (section 4).
@@ -296,7 +298,8 @@ Candidate changes:
 - **Expand the ClinMAVE gene panel: adopted (2026-12-03).** ClinMAVE reports functional evidence for ~2.1 million variants across **821 genes** (NAR 2026). v1 retained 26 hand-picked genes, with the selection reason not recorded.
   - **New panel rule:** every ClinMAVE gene that has an OncoKB `ONCOGENE`, `TSG`, or `ONCOGENE_AND_TSG` role, giving 201 genes (107 / 84 / 10). It includes all 26 v1 genes. The rule does not depend on the evaluation lists, and it limits the lane to genes where OS2/SBS2 can resolve a direction.
   - **Data update:** `data/clinmave/` was refreshed on 2026-12-03 with all 201 genes, re-downloading the original 26 so the whole panel shares one snapshot date. The downloader rewrote `genes.txt` and `download-manifest.csv` as usual.
-  - **Interim state:** the functional lane treats any gene with a `variants.<GENE>.csv` file as covered, so the new genes are active now. Their roles still come from `_Dict_Gene.csv` until the OncoKB role switch (5.1) is implemented, so some will return `not_available` (no role) until then.
+  - **Implemented (2026-12-04):** files are stored as `variants.<GENE>.csv.gz` and read directly by the functional lane; `genes.txt` is deleted; the downloader applies the panel rule itself (OncoKB roles ∩ ClinMAVE genes), checks that requested genes exist in ClinMAVE, records per-gene snapshot dates and checksums in `download-manifest.csv`, removes files for genes that leave the panel, and generates `SOURCE.md`. With OncoKB v7.8, the panel is 202 genes (FOXO4 added; snapshot 2026-12-04, other genes 2026-12-03).
+  - **Interim state:** the functional lane treats any gene with a `variants.<GENE>.csv.gz` file as covered, so the new genes are active now. Their roles still come from `_Dict_Gene.csv` until the OncoKB role switch (5.1) is implemented, so some will return `not_available` (no role) until then.
   - **Follow-ups for implementation:**
     - **Drop `genes.txt` (decided 2026-12-03).** It is not read at runtime and duplicates the manifest. Stop the downloader writing it, delete the file, and make `download-manifest.csv` plus `SOURCE.md` the record of the panel.
     - Add `data/clinmave/SOURCE.md` recording the selection rule, download date, OncoKB file and date used, and gene count.
@@ -341,7 +344,7 @@ v1 ran it only for the 26 ClinMAVE genes, because its default gene list is `data
 - All previously `ready` rows are unchanged. The only other differences from v1 reflect ClinGen updates: ATM and NF1 specs are now released but without extractable ranges, and SMAD4 now has an unreleased spec.
 - **Limitation:** ClinGen CSPEC specifications come from expert panels that mostly cover germline genes (hereditary cancer, RASopathies). Most somatic drivers have none, so ClinGen alone cannot fill OM1 for genes like FLT3 or EZH2.
 - **Follow-ups:**
-  - give the builder its own gene list, the OncoKB roles, instead of `data/clinmave/genes.txt`, which is being dropped (5.2)
+  - give the builder its own gene list, the OncoKB roles, instead of `data/clinmave/genes.txt`, which is being dropped (5.2). **Done (2026-12-04):** default scope is the OncoKB oncogene/TSG/both genes (860 with v7.8). Every build re-applies `data/om1_clingen_extracted_ranges.csv`, only where the current ClinGen text is identical to the stored text and every number verifies; otherwise it flags the gene, keeps the `missing_boundaries` row, and exits with status 1. It writes `data/om1_clingen_domains_seed.csv.manifest.json`. The 2026-12-04 rebuild reproduced the 2026-12-03 table exactly, plus `no_clingen_spec_found` rows for FOXO4 and FSTL3 (953 rows, 18 ready genes, 77 extracted rows applied, no flags)
   - the builder is **not** part of the monthly refresh (decided 2026-12-03). It transforms ClinGen text, can fail silently if ClinGen rewords a spec, and so is run on demand with its output reviewed. Its snapshot date is recorded like other curated sources
 
 **Further options (not yet decided):**
@@ -484,7 +487,7 @@ FLT3 D835 (AML) and EZH2 Y646 (lymphoma) are among the best-established hotspots
 
 **Preview (before the cohort rule was fixed; four hand-picked cohorts):** FLT3 D835 residue total 66 (D835Y 28, D835H 18, D835V 12) and EZH2 Y646 residue total 155 (Y646F 60), all reaching OS3. That would rescue D835H, D835V, and EZH2 Y646F (D835Y is already rescued via 5.8). The rule-based table supersedes this preview.
 
-**Built (2026-12-03), not yet used by the code:** [data/hotspots_supplement.csv](../data/hotspots_supplement.csv), with provenance in [data/hotspots_supplement.manifest.md](../data/hotspots_supplement.manifest.md).
+**Built (2026-12-03), not yet used by the code:** [data/hotspots_supplement.csv](../data/hotspots_supplement.csv), with provenance in [data/hotspots_supplement.csv.manifest.json](../data/hotspots_supplement.csv.manifest.json).
 
 - **Cohorts selected by the rule:**
   - pan-cancer: `msk_impact_50k_2026` (54,331 samples)
@@ -509,7 +512,7 @@ FLT3 D835 (AML) and EZH2 Y646 (lymphoma) are among the best-established hotspots
   The new undercalls follow from Horak's interaction rules: OS3 suppresses OM1 and OM4. Upgrading OP3 (+1) to OS3 (+4) while losing OM1 and OM4 (+4) nets −1.
 - **Net:** clearly positive, about 7 rescues beyond 5.8.
 - **To implement:**
-  - move the build script into the repo (it is currently a scratch script) and add it to the monthly refresh
+  - move the build script into the repo (it is currently a scratch script) and add it to the monthly refresh. **Moved (2026-12-04):** `app/services/utilities/hotspot_supplement_builder.py`; its rebuild on 2026-12-04 reproduced the table exactly. Monthly refresh is step 5
   - use the highest count of the two sources in the hotspot lane, recording the source in `matchedData`
 
 ### 5.8 Predictive lane: CIViC oncogenicity assertions as a second OS1/OM4 source
@@ -539,6 +542,7 @@ Today only ClinVar somatic oncogenicity classifications establish this. In v2, a
    - The script therefore queries CIViC's public GraphQL API (`https://civicdb.org/api/graphql`, no key needed) for oncogenicity assertions with status Accepted or Submitted.
    - For each assertion it saves the ID, status, significance, disease, and the variant: gene, protein change (e.g. `A682G`), and ClinGen Allele Registry ID.
    - Output: a small file such as `data/civic/oncogenicity_assertions.tsv` (~123 rows), plus a manifest with the snapshot date.
+   - **Done (2026-12-04):** `app/services/utilities/civic_assertions_downloader.py` wrote `data/civic/oncogenicity_assertions.tsv` (123 Accepted/Submitted assertions, all significances, one row per assertion variant) and its manifest. 54 are Oncogenic/Likely Oncogenic single gene variants (46 with a ClinGen Allele Registry ID), as estimated above.
 2. **At prediction time, no network calls:**
    - The predictive lane loads the file once and builds in-memory lookups: by ClinGen Allele Registry ID (exact match), by gene + protein change (OS1), and by gene + residue (OM4). Each check is a dictionary lookup.
    - Only Oncogenic / Likely Oncogenic, single-variant assertions are indexed. Fusions, splice-site profiles, and multi-variant molecular profiles are skipped.
@@ -577,23 +581,20 @@ Any further section 5 item adopted that introduces a threshold or selection rule
 Do the non-scoring changes (step 3) before the scoring changes (step 4), especially the VEP retry. That way the v2 evaluation is not disturbed by transient annotation failures, and classification changes come only from scoring changes.
 
 1. **Tag `v1.0.0` on commit `7d1a015`** before committing any v2 changes. The 2026-12-03 data refreshes are still uncommitted.
-2. **Data and provenance:**
-   - **Already built (uncommitted):**
-     - ClinMAVE 201-gene panel (5.2)
-     - OM1 table rebuilt on OncoKB genes (5.3)
-     - TERT non-coding table (5.4)
-     - hotspot supplement and its manifest (5.7)
-   - copy the OncoKB Cancer Gene List into `data/OncoKB_CancerGeneList.tsv`, with a manifest: source URL, download date, data version, checksum (5.1)
-   - ClinMAVE: store as `.csv.gz`, add `data/clinmave/SOURCE.md`, drop `genes.txt` (section 4 data size, 5.2)
-   - move the hotspot-supplement build script into the repo (5.7)
-   - write the CIViC oncogenicity-assertion snapshot script and file (5.8)
-   - give the OM1 builder its own gene list (OncoKB roles) instead of `genes.txt` (5.3)
+2. **Data and provenance: done (2026-12-04).**
+   - built during design (2026-12-03): ClinMAVE panel (5.2), OM1 table rebuilt on OncoKB genes (5.3), TERT non-coding table (5.4), hotspot supplement (5.7)
+   - OncoKB Cancer Gene List in `data/OncoKB_CancerGeneList.tsv`, with a manifest: source URL, download date, data version, checksum (5.1)
+   - ClinMAVE stored as `.csv.gz`, `data/clinmave/SOURCE.md` added, `genes.txt` dropped; the downloader's gene-exists check was done here too (section 4 data size, 5.2)
+   - hotspot-supplement build script moved into the repo (5.7)
+   - CIViC oncogenicity-assertion snapshot script and file (5.8)
+   - OM1 builder uses the OncoKB roles instead of `genes.txt` and re-applies the extracted ranges (5.3)
+   - machine-readable manifests for each source (section 4)
 3. **Non-scoring changes:**
    - VEP retry with backoff and `Retry-After`; record the failure cause in `annotationError` and the evidence summary (5.5)
    - echo `tumorType` in `/summarizeEvidence` and as a FHIR extension (section 3)
    - single version constant used by FastAPI, `Observation.method`, `algorithmVersion`, `/` and `/health` (section 4)
    - curated-data snapshot dates in `matchedData` and `/health` (section 4)
-   - ClinMAVE downloader: check that a gene exists before exporting; stop writing `genes.txt` (5.2)
+   - ~~ClinMAVE downloader: check that a gene exists before exporting; stop writing `genes.txt` (5.2)~~ done in step 2
 4. **Scoring changes:**
    - SpliceAI: add `SpliceAI=1` to VEP, the SBP2 check (≤ 0.10), and the OP1 splicing line (≥ 0.20) (section 2)
    - gene roles from OncoKB, replacing the dictionary roles; dual-role OVS1 policy (5.1)
@@ -671,7 +672,7 @@ Ordered by section.
 | 4 | Data size | Store ClinMAVE per-gene CSVs gzip-compressed (~231 MB → ~13 MB). No Git LFS for now |
 | 5.1 | Gene-role source | **OncoKB Cancer Gene List replaces the existing dictionary roles** (2026-12-03). OncoKB permission received, no conditions. Stored as `data/OncoKB_CancerGeneList.tsv` with a provenance manifest |
 | 5.1 | Dual-role genes and OVS1 | **Adopted** (2026-12-02): a null variant in a dual-role gene gets OVS1 via its TSG role, without `tumorType` |
-| 5.2 | ClinMAVE panel | **Adopted** (2026-12-03): all ClinMAVE genes with an OncoKB oncogene/TSG/both role (201 genes) |
+| 5.2 | ClinMAVE panel | **Adopted** (2026-12-03): all ClinMAVE genes with an OncoKB oncogene/TSG/both role (201 genes; 202 with OncoKB v7.8) |
 | 5.2 | Functional lane: protein-level matching fallback | **Adopted** (2026-12-03): missense only, same MANE transcript, after exact match fails |
 | 5.2 | `genes.txt` | **Dropped** (2026-12-03); the manifest and `SOURCE.md` record the panel |
 | 5.2 | CIViC functional evidence items for the functional lane | **Not adopted** (2026-12-03): tiny coverage (181 items) and labels that don't fit our mapping |

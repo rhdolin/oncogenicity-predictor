@@ -1,0 +1,23 @@
+{
+  "source": "cBioPortal public API (patients deduplicated across cohorts)",
+  "sourceUrl": "https://www.cbioportal.org/api",
+  "snapshotDate": "2026-12-04",
+  "cohorts": [
+    "msk_impact_50k_2026",
+    "aml_target_gdc",
+    "mds_mskcc_2020",
+    "cll_broad_2022",
+    "dlbcl_duke_2017"
+  ],
+  "cohortRule": "largest public pan-cancer cohort + largest public cohort per AML, MDS, CLL, DLBCL",
+  "genes": "OncoKB Cancer Gene List ONCOGENE/TSG/ONCOGENE_AND_TSG (860 genes, OncoKB data version v7.8)",
+  "variants": "single-residue protein changes (missense, nonsense)",
+  "minChangePatients": 10,
+  "columns": {
+    "residue_patients": "unique patients with any qualifying change at the residue",
+    "change_patients": "unique patients with this exact change"
+  },
+  "rows": 1673,
+  "sha256": "17a28629702c275af8fd378b2848b9c1beb26606f755b55e404405b743a85cc0",
+  "notes": "Supplies OM3/OS3 only, never OP3 (OP3 comes from Cancer Hotspots). Design: docs/v2-design.md section 5.7."
+}

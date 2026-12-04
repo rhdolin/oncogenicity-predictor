@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -289,12 +290,12 @@ def _get_gene_index(gene: str) -> dict[str, list[ClinMaveRow]] | None:
     if cached is not None:
         return cached
 
-    path = CLINMAVE_DATA_DIR / f"variants.{gene}.csv"
+    path = CLINMAVE_DATA_DIR / f"variants.{gene}.csv.gz"
     if not path.exists():
         return None
 
     rows_by_transcript_hgvs: dict[str, list[ClinMaveRow]] = {}
-    with path.open(newline="", encoding="utf-8-sig") as handle:
+    with gzip.open(path, mode="rt", newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         identifier_column = (reader.fieldnames or ["Identifier"])[0]
         for row in reader:

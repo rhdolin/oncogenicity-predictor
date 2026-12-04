@@ -292,7 +292,7 @@ The current implementation depends on:
 - `normalizedVariant.geneSymbol`
 - `normalizedVariant.transcript_hgvs.mane_select_b38`
 - optional `tumorType`
-- local ClinMAVE files under `data/clinmave/variants.<GENE>.csv`
+- local ClinMAVE files under `data/clinmave/variants.<GENE>.csv.gz` (gzip-compressed ClinMAVE exports; panel rule and provenance in `data/clinmave/SOURCE.md`)
 - local gene-role metadata in `data/_Dict_Gene.csv`
 
 ClinMAVE `Identifier` values are normalized from forms like:
@@ -360,7 +360,7 @@ Most retained genes resolve directly to oncogene or tumor suppressor gene using 
 
 ### Current Data Access Strategy
 
-- ClinMAVE gene CSVs are loaded lazily, one gene at a time, on first use
+- ClinMAVE gene CSVs are read directly from their compressed files, lazily, one gene at a time, on first use
 - parsed rows are cached in memory for the life of the process
 - the pipeline does not preload all retained ClinMAVE files at startup
 
@@ -373,7 +373,7 @@ The OM1 pipeline evaluates whether a localized protein-altering variant falls wi
 ### Current Data Source
 
 - local CSV: `data/om1_clingen_domains_seed.csv`
-- source provenance: ClinGen CSPEC, materialized into a local MANE-anchored working table
+- source provenance: ClinGen CSPEC, materialized into a local MANE-anchored working table by `app/services/utilities/clingen_om1_seed_builder.py` for the OncoKB oncogene/TSG genes; ranges stated in prose that the builder cannot parse are kept in `data/om1_clingen_extracted_ranges.csv` and re-verified against the current ClinGen text on every build
 
 ### Current Data Access Strategy
 

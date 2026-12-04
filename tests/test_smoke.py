@@ -16,6 +16,12 @@ from app.services.evidence import op2
 from app.services.evidence import predictive
 from app.services.normalization import variant_normalizer
 from app.services.scoring import apply_evidence_interaction_rules
+import gzip
+
+
+def _write_gzip_text(path, text: str, encoding: str = "utf-8") -> None:
+    """Write a gzip-compressed text fixture (ClinMAVE files are stored as .csv.gz)."""
+    path.write_bytes(gzip.compress(text.encode(encoding)))
 
 
 REAL_FETCH_VEP_ANNOTATION_RECORD = variant_annotator.fetch_vep_annotation_record
@@ -816,7 +822,7 @@ def test_functional_gene_not_in_retained_panel_is_not_available() -> None:
 def test_functional_atm_match_applies_os2(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     clinmave_dir = tmp_path / "clinmave"
     clinmave_dir.mkdir()
-    (clinmave_dir / "variants.ATM.csv").write_text(
+    _write_gzip_text(clinmave_dir / "variants.ATM.csv.gz",
         '"Identifier","Chrom","Position","Ref/Alt","Gene name","Score","Dataset ID","Molecular consequence","Functional description","Phenotype","Cross-assay hits","Functional classification","ClinVar information","Population frequency","TCGA summary","MAVE technique","Mutagenesis strategy","Publication"\n'  # noqa: E501
         '"NM_000051.4(ATM):c.283C>T (p.Gln95Ter)","chr11","108229275","C/T","ATM","-0.315","dataset0078","Nonsense","Reduced ATM function in model system","ATM-mediated anti-cell growth with Olaparib","5","Loss-of-function","Pathogenic/Likely pathogenic","6.19792e-07","NA","CRISPR-Based Genome Editing","Base editing","33606978"\n',  # noqa: E501
         encoding="utf-8",
@@ -936,7 +942,7 @@ def test_functional_atm_normal_match_applies_sbs2(
 ) -> None:
     clinmave_dir = tmp_path / "clinmave"
     clinmave_dir.mkdir()
-    (clinmave_dir / "variants.ATM.csv").write_text(
+    _write_gzip_text(clinmave_dir / "variants.ATM.csv.gz",
         '"Identifier","Chrom","Position","Ref/Alt","Gene name","Score","Dataset ID","Molecular consequence","Functional description","Phenotype","Cross-assay hits","Functional classification","ClinVar information","Population frequency","TCGA summary","MAVE technique","Mutagenesis strategy","Publication"\n'  # noqa: E501
         '"NM_000051.4(ATM):c.283C>T (p.Gln95Ter)","chr11","108229275","C/T","ATM","-0.315","dataset0078","Nonsense","Neutral ATM function in model system","ATM-mediated anti-cell growth with Olaparib","5","Functionally normal","Pathogenic/Likely pathogenic","6.19792e-07","NA","CRISPR-Based Genome Editing","Base editing","33606978"\n',  # noqa: E501
         encoding="utf-8",
@@ -1050,7 +1056,7 @@ def test_functional_atm_normal_match_applies_sbs2(
 def test_functional_gata3_requires_tumor_type(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     clinmave_dir = tmp_path / "clinmave"
     clinmave_dir.mkdir()
-    (clinmave_dir / "variants.GATA3.csv").write_text(
+    _write_gzip_text(clinmave_dir / "variants.GATA3.csv.gz",
         '"Identifier","Chrom","Position","Ref/Alt","Gene name","Score","Dataset ID","Molecular consequence","Functional description","Phenotype","Cross-assay hits","Functional classification","ClinVar information","Population frequency","TCGA summary","MAVE technique","Mutagenesis strategy","Publication"\n'  # noqa: E501
         '"NM_001002295.2(GATA3):c.1A>G (p.Met1Val)","chr10","8045419","A/G","GATA3","1.0","dataset0001","Missense","Activating effect in model system","example phenotype","1","Gain-of-function","","","NA","Deep Mutational Scanning","Saturation mutagenesis","12345678"\n',  # noqa: E501
         encoding="utf-8",
@@ -1309,7 +1315,7 @@ def test_functional_conflicting_clinmave_rows_return_applied_zero(
 ) -> None:
     clinmave_dir = tmp_path / "clinmave"
     clinmave_dir.mkdir()
-    (clinmave_dir / "variants.ATM.csv").write_text(
+    _write_gzip_text(clinmave_dir / "variants.ATM.csv.gz",
         '"Identifier","Chrom","Position","Ref/Alt","Gene name","Score","Dataset ID","Molecular consequence","Functional description","Phenotype","Cross-assay hits","Functional classification","ClinVar information","Population frequency","TCGA summary","MAVE technique","Mutagenesis strategy","Publication"\n'  # noqa: E501
         '"NM_000051.4(ATM):c.797G>A (p.Trp266Ter)","chr11","108244922","G/A","ATM","-1.0","dataset0001","Nonsense","Reduced ATM activity","ATM phenotype","5","Loss-of-function","","","NA","CRISPR-Based Genome Editing","Base editing","12345678"\n'  # noqa: E501
         '"NM_000051.4(ATM):c.797G>A (p.Trp266Ter)","chr11","108244922","G/A","ATM","0.5","dataset0002","Nonsense","Neutral ATM activity","ATM phenotype","5","Functionally normal","","","NA","CRISPR-Based Genome Editing","Base editing","12345678"\n',  # noqa: E501
