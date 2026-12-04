@@ -159,6 +159,7 @@ def _build_matched_data(
         "mostSevereConsequence": most_severe_consequence,
         "caddPhred": computational_annotation.cadd.phred,
         "caddRaw": computational_annotation.cadd.raw,
+        "caddSource": computational_annotation.cadd.source,
         "phyloP100wayVertebrate": computational_annotation.phyloP100wayVertebrate,
         "fathmmXfCodingPrediction": computational_annotation.fathmmXfCoding.prediction,
         "fathmmXfCodingScore": computational_annotation.fathmmXfCoding.score,

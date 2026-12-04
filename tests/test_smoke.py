@@ -8,6 +8,7 @@ from app.models.annotated_variant import (
     AnnotatedVariant,
     AnnotationQueryFailure,
     BasicAnnotation,
+    CaddAnnotation,
     TranscriptConsequence,
 )
 from app.models.normalized_variant import NormalizationMetadata, NormalizedVariant
@@ -207,6 +208,7 @@ def stub_clingen_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda normalized_variant: VEP_SAMPLE_RECORD,
     )
     monkeypatch.setattr(variant_normalizer, "_pace_ncbi_variation_request", lambda: None)
+    monkeypatch.setattr(variant_annotator, "_fetch_dedicated_cadd", lambda query: CaddAnnotation())
     monkeypatch.setattr(hotspots, "_get_hotspot_index", lambda: EMPTY_HOTSPOT_INDEX)
     monkeypatch.setattr(hotspots, "_get_supplement_index", lambda: hotspots.EMPTY_SUPPLEMENT_INDEX)
     monkeypatch.setattr(hotspots, "_get_noncoding_index", lambda: {})

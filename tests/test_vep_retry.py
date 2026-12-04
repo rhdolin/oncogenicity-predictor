@@ -95,3 +95,44 @@ def test_failed_annotation_carries_failures_into_annotate_variant(vep) -> None:
         "HTTP 429 after 3 attempts",
     ]
 
+
+
+# --- CADD from the VEP CADD plugin only (docs/v2-design.md, CADD fix) ---------
+
+
+def test_main_vep_request_enables_cadd_plugin_with_1_not_true() -> None:
+    assert variant_annotator.VEP_MAIN_PARAMS["CADD"] == "1"
+    assert variant_annotator.VEP_CADD_ONLY_PARAMS == {"content-type": "application/json", "CADD": "1"}
+
+
+def test_cadd_plugin_values_are_used_directly(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+    monkeypatch.setattr(variant_annotator, "_fetch_dedicated_cadd", lambda query: calls.append(query))
+    rows = [{"transcript_id": "NM_1.1", "mane": ["MANE_Select"], "cadd_phred": 35, "cadd_raw": 6.83}]
+    cadd = variant_annotator._resolve_cadd_annotation({"input": "q"}, rows)
+    assert (cadd.phred, cadd.raw, cadd.source) == (35.0, 6.83, "cadd_plugin")
+    assert calls == []
+
+
+def test_dbnsfp_style_cadd_triggers_dedicated_cadd_only_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests = []
+
+    def fake_fetch(query, params=variant_annotator.VEP_MAIN_PARAMS):
+        requests.append((query, params))
+        return {"transcript_consequences": [{"transcript_id": "ENST1", "cadd_phred": 34, "cadd_raw": 5.99}]}, None
+
+    monkeypatch.setattr(variant_annotator, "_fetch_vep_record_for_query", fake_fetch)
+    rows = [{"transcript_id": "NM_000546.6", "cadd_phred": 2.70031, "cadd_raw": "."}]  # dbNSFP-style
+    cadd = variant_annotator._resolve_cadd_annotation({"input": "NC_000017.11:g.7673535C>G"}, rows)
+    assert (cadd.phred, cadd.raw, cadd.source) == (34.0, 5.99, "cadd_plugin_dedicated_request")
+    assert requests == [("NC_000017.11:g.7673535C>G", variant_annotator.VEP_CADD_ONLY_PARAMS)]
+
+
+def test_cadd_unavailable_when_dedicated_request_has_no_plugin_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        variant_annotator,
+        "_fetch_vep_record_for_query",
+        lambda query, params=None: ({"transcript_consequences": [{"cadd_phred": 2.7, "cadd_raw": "."}]}, None),
+    )
+    cadd = variant_annotator._resolve_cadd_annotation({"input": "q"}, [])
+    assert cadd.phred is None and cadd.source is None

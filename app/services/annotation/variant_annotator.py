@@ -30,6 +30,27 @@ from ...models.normalized_variant import NormalizedVariant
 
 VEP_HGVS_URL = "https://rest.ensembl.org/vep/human/hgvs"
 VEP_TIMEOUT_SECONDS = 30.0
+VEP_MAIN_PARAMS = {
+    "content-type": "application/json",
+    # The CADD plugin is enabled with CADD=1 ("true" does not enable it). Its
+    # scores come from the genome-wide CADD files. dbNSFP also emits
+    # cadd_phred/cadd_raw fields; those are never used (see _extract_cadd_annotation).
+    "CADD": "1",
+    # Ensembl REST currently returns invalid_field for explicit hyphenated
+    # FATHMM-XF field requests, but dbNSFP=ALL yields the populated transcript
+    # keys we need.
+    "dbNSFP": "ALL",
+    "hgvs": "1",
+    "refseq": "true",
+    "mane": "1",
+    # SpliceAI delta scores (precomputed set: SNVs, 1-base insertions,
+    # deletions up to 4 bases).
+    "SpliceAI": "1",
+}
+# Decoupled CADD lookup: the CADD plugin alone, nothing that could overwrite its fields.
+VEP_CADD_ONLY_PARAMS = {"content-type": "application/json", "CADD": "1"}
+CADD_SOURCE_PLUGIN = "cadd_plugin"
+CADD_SOURCE_DEDICATED = "cadd_plugin_dedicated_request"
 # Rate limiting (429) and server errors are transient and retried; other
 # statuses (e.g. 400 for an HGVS form VEP cannot parse) fall through to the
 # next query form without retrying.
@@ -165,7 +186,7 @@ def annotate_variant(normalized_variant: NormalizedVariant) -> AnnotatedVariant:
             population=_extract_population_summary(record),
         ),
         computationalAnnotation=ComputationalAnnotation(
-            cadd=_extract_cadd_annotation(transcript_rows),
+            cadd=_resolve_cadd_annotation(record, transcript_rows),
             phyloP100wayVertebrate=_extract_first_predictor_value(
                 transcript_rows,
                 "phylop100way_vertebrate",
@@ -203,7 +224,10 @@ def fetch_vep_annotation_record(normalized_variant: NormalizedVariant) -> dict:
     raise VariantAnnotationError(message, query_candidates, failures)
 
 
-def _fetch_vep_record_for_query(query_value: str) -> tuple[dict | None, AnnotationQueryFailure | None]:
+def _fetch_vep_record_for_query(
+    query_value: str,
+    params: dict[str, str] = VEP_MAIN_PARAMS,
+) -> tuple[dict | None, AnnotationQueryFailure | None]:
     encoded_query = quote(query_value, safe="")
     max_retries = _get_vep_max_retries()
     attempts = 0
@@ -214,20 +238,7 @@ def _fetch_vep_record_for_query(query_value: str) -> tuple[dict | None, Annotati
         try:
             response = httpx.get(
                 f"{VEP_HGVS_URL}/{encoded_query}",
-                params={
-                    "content-type": "application/json",
-                    "CADD": "true",
-                    # Ensembl REST currently returns invalid_field for explicit
-                    # hyphenated FATHMM-XF field requests, but dbNSFP=ALL yields
-                    # the populated transcript keys we need.
-                    "dbNSFP": "ALL",
-                    "hgvs": "1",
-                    "refseq": "true",
-                    "mane": "1",
-                    # SpliceAI delta scores (precomputed set: SNVs, 1-base
-                    # insertions, deletions up to 4 bases).
-                    "SpliceAI": "1",
-                },
+                params=params,
                 headers={"Accept": "application/json"},
                 timeout=VEP_TIMEOUT_SECONDS,
             )
@@ -450,12 +461,38 @@ def _extract_population_summary(record: dict) -> PopulationSummary:
     )
 
 
-def _extract_cadd_annotation(transcript_rows: list[dict]) -> CaddAnnotation:
-    """Extract the prioritized CADD values from transcript consequence rows."""
-    return CaddAnnotation(
-        phred=_extract_first_predictor_value(transcript_rows, "cadd_phred"),
-        raw=_extract_first_predictor_value(transcript_rows, "cadd_raw"),
-    )
+def _resolve_cadd_annotation(record: dict, transcript_rows: list[dict]) -> CaddAnnotation:
+    """CADD from the VEP CADD plugin only; a dedicated CADD-only request if the main response lacks it."""
+    cadd = _extract_cadd_annotation(transcript_rows, CADD_SOURCE_PLUGIN)
+    if cadd.phred is not None:
+        return cadd
+    query = record.get("input")
+    if not isinstance(query, str) or not query:
+        return CaddAnnotation()
+    return _fetch_dedicated_cadd(query)
+
+
+def _fetch_dedicated_cadd(query: str) -> CaddAnnotation:
+    """Separate request with only the CADD plugin enabled (same retry and pacing rules)."""
+    record, _failure = _fetch_vep_record_for_query(query, VEP_CADD_ONLY_PARAMS)
+    if record is None:
+        return CaddAnnotation()
+    rows = (record.get("transcript_consequences") or []) + (record.get("intergenic_consequences") or [])
+    return _extract_cadd_annotation(rows, CADD_SOURCE_DEDICATED)
+
+
+def _extract_cadd_annotation(transcript_rows: list[dict], source: str) -> CaddAnnotation:
+    """CADD from the first prioritized row carrying plugin output.
+
+    The CADD plugin reports numeric PHRED and raw scores. dbNSFP writes fields
+    with the same names, with ``"."`` for a missing raw score; a row without a
+    numeric raw score is therefore not treated as CADD plugin output.
+    """
+    for row in _iter_prioritized_transcript_rows(transcript_rows):
+        phred, raw = row.get("cadd_phred"), row.get("cadd_raw")
+        if isinstance(phred, (int, float)) and isinstance(raw, (int, float)):
+            return CaddAnnotation(phred=float(phred), raw=float(raw), source=source)
+    return CaddAnnotation()
 
 
 def _extract_fathmm_xf_coding_annotation(transcript_rows: list[dict]) -> FathmmXfCodingAnnotation:

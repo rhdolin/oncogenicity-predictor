@@ -157,11 +157,13 @@ The current annotation step populates:
 
 These values currently come from Ensembl REST VEP with:
 
-- `CADD=true`
+- `CADD=1` (the CADD plugin, scoring from the genome-wide CADD files; `CADD=true` does not enable it)
 - `dbNSFP=ALL`
 - `SpliceAI=1` (precomputed scores: SNVs, 1-base insertions, deletions up to 4 bases; larger indels have none)
 
 The implementation extracts the needed `FATHMM-XF` fields from the returned `dbNSFP` payload because explicit field requests proved unreliable for this repository.
+
+CADD is taken only from the CADD plugin's output, recognized by a numeric raw score. dbNSFP writes fields with the same names (`cadd_phred`, `cadd_raw`, with `.` for a missing raw score) whose values are wrong for many variants, so they are never used. If the main response carries no plugin CADD, a separate CADD-only VEP request is made; if that has none either, CADD is unavailable. `computationalAnnotation.cadd.source` and `matchedData.caddSource` record `cadd_plugin` or `cadd_plugin_dedicated_request`.
 
 ### Current Rule Order
 

@@ -45,7 +45,7 @@
 - `basicAnnotation.transcriptConsequences` keeps only RefSeq transcript rows whose `transcript_id` starts with `NM_`.
 - Each retained transcript consequence currently includes `transcriptRefSeq`, `consequenceTerms`, `proteinStart`, `proteinEnd`, `aminoAcids`, `proteinHgvs`, `proteinEventType`, `rawProteinHgvs`, and `isManeSelect`.
 - `basicAnnotation.population` collapses co-located allele frequencies into `maxSubpopulationAf`, `maxSubpopulationLabel`, `maxOverallAf`, and `maxOverallLabel`.
-- `computationalAnnotation` is intentionally lean and currently includes `cadd`, `phyloP100wayVertebrate`, `fathmmXfCoding`, and `spliceAi` (SpliceAI delta scores from VEP's `SpliceAI=1` option, taken from the MANE Select row first).
+- `computationalAnnotation` is intentionally lean and currently includes `cadd` (from the VEP CADD plugin only, `CADD=1`, with its `source`; never from dbNSFP's same-named fields), `phyloP100wayVertebrate`, `fathmmXfCoding`, and `spliceAi` (SpliceAI delta scores from VEP's `SpliceAI=1` option, taken from the MANE Select row first).
 - On annotation failure, the API still returns `AnnotatedVariant` with `normalizedVariant` populated, `annotationStatus="failed"`, `annotationError` populated, and both annotation sections set to `null`.
 
 ## Evidence Pipelines

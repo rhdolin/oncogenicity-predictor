@@ -45,6 +45,9 @@ class BasicAnnotation(BaseModel):
 class CaddAnnotation(BaseModel):
     phred: float | None = None
     raw: float | None = None
+    # "cadd_plugin": Ensembl VEP CADD plugin (genome-wide CADD files) in the main request;
+    # "cadd_plugin_dedicated_request": the same plugin, from a separate CADD-only request.
+    source: str | None = None
 
 
 class SpliceAiAnnotation(BaseModel):
