@@ -241,14 +241,17 @@ The current implementation depends on:
 - `computationalAnnotation.phyloP100wayVertebrate`
 - `computationalAnnotation.spliceAi.maxDeltaScore`
 - optional `tumorType`
-- local gene-role metadata in `data/_Dict_Gene.csv`
+- local gene roles from the OncoKB Cancer Gene List, `data/OncoKB_CancerGeneList.tsv` (`Gene Type`: `ONCOGENE`, `TSG`, `ONCOGENE_AND_TSG`; other values or absent genes have no role)
 - ClinVar E-utilities search and summary lookups
 
 ### Current Role Resolution Policy
 
-Most genes resolve directly from `data/_Dict_Gene.csv` as oncogene, tumor suppressor gene, both, or neither.
+Genes resolve from the OncoKB Cancer Gene List as oncogene, tumor suppressor gene, both (`ONCOGENE_AND_TSG`), or neither.
 
-`GATA3` is currently the main dual-role case. Predictive interpretation uses optional `tumorType` to resolve whether the queried context should behave as oncogene or tumor suppressor gene. If a dual-role gene cannot be resolved for the supplied tumor type, role-dependent predictive rules are treated as unavailable rather than evaluated as neutral.
+For dual-role genes, optional `tumorType` can resolve whether the queried context behaves as oncogene or tumor suppressor gene; `GATA3` is currently the only gene with a tumor-type mapping.
+
+- `OVS1` (dual-role policy): a null variant in a dual-role gene is treated as acting through its tumor suppressor role, since loss of function is the tumor suppressor mechanism, so `OVS1` applies without a tumor type (`matchedData.ovs1RoleBasis = "dual_role_policy"`). If the supplied tumor type explicitly maps the gene to oncogene (e.g. `GATA3` in `Hodgkin Lymphoma`), `OVS1` is not applied.
+- `OM2` and other direction-dependent rules: if a dual-role gene cannot be resolved for the supplied tumor type, those rules are treated as unavailable rather than evaluated as neutral.
 
 ### Current Rule Order
 
@@ -261,7 +264,7 @@ Most genes resolve directly from `data/_Dict_Gene.csv` as oncogene, tumor suppre
 
 ### Current Rule Mapping
 
-- `OVS1`, score `8`: null variant in a resolved tumor suppressor gene context
+- `OVS1`, score `8`: null variant in a resolved tumor suppressor gene context, or in a dual-role gene unless the tumor type maps it to oncogene
 - `OS1`, score `4`: same amino acid change as a previously established somatic oncogenic ClinVar variant
 - `OM2`, score `2`: in-frame insertion or deletion in a resolved oncogene or tumor suppressor gene context, or `stop_lost` in a resolved tumor suppressor gene context
 - `SBP2`, score `-1`: synonymous variant with `phyloP100wayVertebrate < 2.0` (conservation score) and SpliceAI max delta score `<= 0.10` (ClinGen SVI threshold for no splicing impact). Horak's SBP2 requires that splicing predictors show no impact. If SpliceAI is unavailable, `SBP2` uses the conservation check alone; `matchedData.sbp2SplicingCheck` records `no_predicted_impact`, `predicted_impact` (SBP2 not applied), or `spliceai_unavailable`
@@ -278,7 +281,7 @@ Most genes resolve directly from `data/_Dict_Gene.csv` as oncogene, tumor suppre
 
 - `not_available` when annotation failed
 - `not_available` when required local fields for a rule path are unavailable, such as missing gene symbol, missing residue token, or missing `phyloP`
-- `not_available` when a dual-role gene requires tumor type but tumor type is missing or unresolved for the current mapping
+- `not_available` when a direction-dependent rule (e.g. `OM2`) needs a dual-role gene resolved but tumor type is missing or unresolved for the current mapping
 - `not_available` when the relevant ClinVar lookup fails
 - `applied` score `0` when the pipeline had enough information to evaluate the current predictive rule set but no rule fired
 
@@ -296,7 +299,7 @@ The current implementation depends on:
 - `normalizedVariant.transcript_hgvs.mane_select_b38`
 - optional `tumorType`
 - local ClinMAVE files under `data/clinmave/variants.<GENE>.csv.gz` (gzip-compressed ClinMAVE exports; panel rule and provenance in `data/clinmave/SOURCE.md`)
-- local gene-role metadata in `data/_Dict_Gene.csv`
+- local gene roles from the OncoKB Cancer Gene List, `data/OncoKB_CancerGeneList.tsv` (`Gene Type`: `ONCOGENE`, `TSG`, `ONCOGENE_AND_TSG`; other values or absent genes have no role)
 
 ClinMAVE `Identifier` values are normalized from forms like:
 
@@ -332,9 +335,7 @@ Current interpretation:
 
 ### Current Gene Role Policy
 
-Most retained genes resolve directly to oncogene or tumor suppressor gene using `data/_Dict_Gene.csv`.
-
-`GATA3` is currently treated as a dual-role gene and requires `tumorType` to resolve role:
+Genes resolve to oncogene or tumor suppressor gene using the OncoKB Cancer Gene List. Dual-role (`ONCOGENE_AND_TSG`) genes need `tumorType` to resolve the functional direction; without a resolvable tumor type the result is `not_available`. `GATA3` is currently the only dual-role gene with a tumor-type mapping:
 
 - oncogene contexts: `Peripheral T-Cell Lymphoma`, `T-Cell Acute Lymphoblastic Leukemia`, `Hodgkin Lymphoma`, `Neuroblastoma`, `T-Cell Lymphoblastic Lymphoma`
 - tumor suppressor gene contexts: `Breast Cancer`, `Urothelial Carcinoma`, `Bladder Carcinoma`, `Renal Cell Carcinoma`, `Parathyroid Carcinoma`

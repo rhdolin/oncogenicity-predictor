@@ -28,7 +28,7 @@ DATA_DIR = REPO_ROOT / "data"
 SOURCE_MANIFESTS: dict[str, Path] = {
     "cancerHotspots": DATA_DIR / "hotspots_v2.xlsx.manifest.json",
     "clinmave": DATA_DIR / "clinmave" / "download-manifest.csv",
-    "geneRoles": DATA_DIR / "_Dict_Gene.csv.manifest.json",
+    "geneRoles": DATA_DIR / "OncoKB_CancerGeneList.tsv.manifest.json",
     "om1Domains": DATA_DIR / "om1_clingen_domains_seed.csv.manifest.json",
     "op2Rules": DATA_DIR / "op2_rules.csv.manifest.json",
 }

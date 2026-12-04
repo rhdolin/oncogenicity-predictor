@@ -1,15 +1,26 @@
-"""Shared gene-role classification helpers for evidence pipelines."""
+"""Shared gene-role classification helpers for evidence pipelines.
+
+Gene roles come from the OncoKB Cancer Gene List (``data/OncoKB_CancerGeneList.tsv``,
+docs/v2-design.md section 5.1): ``Gene Type`` ONCOGENE -> oncogene, TSG -> tumor
+suppressor, ONCOGENE_AND_TSG -> both. Genes not in the list, or listed as
+NEITHER, INSUFFICIENT_EVIDENCE, or blank, have no role.
+"""
 
 from __future__ import annotations
 
-import csv
 from functools import lru_cache
 from pathlib import Path
 
 from app.models.tumor_types import TumorType
+from app.services.utilities.oncokb_gene_list import (
+    GENE_TYPE_BOTH,
+    GENE_TYPE_ONCOGENE,
+    GENE_TYPE_TSG,
+    read_gene_list,
+)
 
 
-GENE_ROLE_DATA_PATH = Path(__file__).resolve().parents[3] / "data" / "_Dict_Gene.csv"
+GENE_ROLE_DATA_PATH = Path(__file__).resolve().parents[3] / "data" / "OncoKB_CancerGeneList.tsv"
 
 GENE_ROLE_ONCOGENE = "oncogene"
 GENE_ROLE_TSG = "tsg"
@@ -32,26 +43,19 @@ DUAL_ROLE_TUMOR_TYPE_ROLE: dict[str, dict[str, str]] = {
 }
 
 
+ONCOKB_GENE_TYPE_TO_ROLE = {
+    GENE_TYPE_ONCOGENE: GENE_ROLE_ONCOGENE,
+    GENE_TYPE_TSG: GENE_ROLE_TSG,
+    GENE_TYPE_BOTH: GENE_ROLE_BOTH,
+}
+
+
 @lru_cache(maxsize=1)
 def load_gene_roles() -> dict[str, str | None]:
-    roles: dict[str, str | None] = {}
-    with GENE_ROLE_DATA_PATH.open(newline="", encoding="utf-8-sig") as csv_file:
-        reader = csv.DictReader(csv_file)
-        for row in reader:
-            symbol = (row.get("NCBIgeneSymbol") or "").strip().upper()
-            if not symbol:
-                continue
-            is_oncogene = (row.get("Oncogene") or "").strip().upper() == "YES"
-            is_tsg = (row.get("TSG") or "").strip().upper() == "YES"
-            if is_oncogene and is_tsg:
-                roles[symbol] = GENE_ROLE_BOTH
-            elif is_oncogene:
-                roles[symbol] = GENE_ROLE_ONCOGENE
-            elif is_tsg:
-                roles[symbol] = GENE_ROLE_TSG
-            else:
-                roles[symbol] = None
-    return roles
+    return {
+        gene.symbol.upper(): ONCOKB_GENE_TYPE_TO_ROLE.get(gene.gene_type)
+        for gene in read_gene_list(GENE_ROLE_DATA_PATH)
+    }
 
 
 def classify_base_gene_role(gene: str | None) -> str | None:

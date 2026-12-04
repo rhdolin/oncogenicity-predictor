@@ -1270,6 +1270,17 @@ def test_functional_gata3_requires_tumor_type(monkeypatch: pytest.MonkeyPatch, t
     assert functional_with_tumor["evidenceCode"] == "OS2"
 
 
+def test_gene_roles_come_from_oncokb_cancer_gene_list() -> None:
+    # Gene Type in data/OncoKB_CancerGeneList.tsv
+    assert gene_roles.classify_base_gene_role("XRCC2") == gene_roles.GENE_ROLE_TSG  # no role in the v1 dictionary
+    assert gene_roles.classify_base_gene_role("KRAS") == gene_roles.GENE_ROLE_ONCOGENE
+    assert gene_roles.classify_base_gene_role("GATA3") == gene_roles.GENE_ROLE_BOTH
+    assert gene_roles.classify_base_gene_role("ACTB") == gene_roles.GENE_ROLE_NEITHER  # INSUFFICIENT_EVIDENCE
+    assert gene_roles.classify_base_gene_role("NOT_A_GENE") == gene_roles.GENE_ROLE_NEITHER
+    assert gene_roles.resolve_gene_role("GATA3", "Hodgkin Lymphoma") == gene_roles.GENE_ROLE_ONCOGENE
+    assert gene_roles.resolve_gene_role("GATA3", None) is None
+
+
 def test_predictive_gata3_uses_tumor_type_for_ovs1(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1384,8 +1395,15 @@ def test_predictive_gata3_uses_tumor_type_for_ovs1(
     predictive_without_tumor = response_without_tumor.json()["oncogenicityEvidence"][
         "predictive"
     ]
-    assert predictive_without_tumor["status"] == "not_available"
-    assert "requires tumor type" in predictive_without_tumor["evidenceStatement"]
+    # Dual-role policy: without a tumor type, a null variant counts toward OVS1.
+    assert predictive_without_tumor["status"] == "applied"
+    assert predictive_without_tumor["evidenceCode"] == "OVS1"
+    assert predictive_without_tumor["score"] == 8
+    assert predictive_without_tumor["evidenceStatement"] == (
+        "start_lost variant in GATA3, a gene with both oncogene and tumor suppressor roles; "
+        "loss of function acts through its tumor suppressor role."
+    )
+    assert predictive_without_tumor["matchedData"]["ovs1RoleBasis"] == "dual_role_policy"
 
     predictive_tsg = response_tsg.json()["oncogenicityEvidence"]["predictive"]
     assert predictive_tsg["status"] == "applied"

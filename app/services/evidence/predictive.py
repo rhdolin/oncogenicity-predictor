@@ -196,14 +196,23 @@ def build_predictive_evidence(
                 )
             )
         elif gene_role == GENE_ROLE_BOTH and resolved_gene_role is None:
-            blockers.append(
-                (
-                    (
-                        "Predictive OVS1 evidence could not be evaluated because "
-                        f"gene {gene} requires tumor type to resolve predictive interpretation."
-                    ),
-                    "unsupported",
-                )
+            # Dual-role policy (docs/v2-design.md 5.1): loss of function is the
+            # tumor suppressor mechanism, so a null variant in an oncogene-and-TSG
+            # gene counts toward OVS1 without a tumor type. A supplied tumor type
+            # that explicitly maps the gene to oncogene still takes precedence
+            # (resolved_gene_role == oncogene, which does not reach this branch).
+            matched_data["ovs1RoleBasis"] = "dual_role_policy"
+            return EvidenceResult(
+                score=OVS1_SCORE,
+                evidenceCode="OVS1",
+                evidenceStatement=(
+                    f"{consequence} variant in {gene}, a gene with both oncogene and tumor suppressor roles; "
+                    "loss of function acts through its tumor suppressor role."
+                ),
+                status="applied",
+                source="predictive",
+                matchedData=matched_data,
+                dataAbsentReason=None,
             )
         elif resolved_gene_role == GENE_ROLE_TSG:
             return EvidenceResult(

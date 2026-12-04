@@ -265,6 +265,7 @@ OVS1 requires a resolved tumor suppressor role from `data/_Dict_Gene.csv`. The d
 Candidate changes:
 
 - **Dual-role policy: adopted for v2 (2026-12-02).** For OVS1 specifically, a null variant in a "both" gene is treated as acting through its TSG role, since loss of function is the TSG mechanism. Tumor-type resolution still applies to rules where direction matters (e.g. functional, OM2). Measured effect on current undercalls: 1 rescue (BARD1, OncoV1Manual).
+  - **Clarified (2026-12-04):** if a supplied tumor type explicitly maps the gene to oncogene (today only GATA3, e.g. Hodgkin Lymphoma or T-ALL), OVS1 is not applied; the policy only removes the "requires tumorType" blocker. Implemented 2026-12-04 (`matchedData.ovs1RoleBasis = "dual_role_policy"`).
 - **Fill role gaps from the OncoKB Cancer Gene List.** **Status (2026-12-03): adopted. OncoKB has given permission to use the list.**
   - The list is already used by the MTB app. Its `Gene Type` column maps directly to our roles: `ONCOGENE` → oncogene, `TSG` → TSG, `ONCOGENE_AND_TSG` → both (OVS1 via the dual-role policy). `NEITHER`, `INSUFFICIENT_EVIDENCE`, or blank → no role.
   - **No conditions attached** to OncoKB's permission.
@@ -279,7 +280,7 @@ Candidate changes:
     - about 1 new overcall (MAGI2, listed as TSG); the other overcall-side genes are oncogenes or insufficient evidence
     - nearly all of this is in OncoV1Manual, which tends to overcall, so the true gain is probably smaller
   - **Decided (2026-12-03): OncoKB roles replace the existing dictionary roles**, giving a single defensible source of truth.
-    - The `Oncogene` / `TSG` columns of `data/_Dict_Gene.csv` are no longer used for roles. Genes not in the OncoKB list, or listed as `NEITHER`, `INSUFFICIENT_EVIDENCE`, or blank, have no role.
+    - The `Oncogene` / `TSG` columns of `data/_Dict_Gene.csv` are no longer used for roles (implemented 2026-12-04; the file is no longer read by the code). Genes not in the OncoKB list, or listed as `NEITHER`, `INSUFFICIENT_EVIDENCE`, or blank, have no role.
     - This affects every rule that uses gene roles (OVS1, OM2, functional lane), not just the gaps. Its full effect appears in the v2 evaluation.
     - GATA3 is `ONCOGENE_AND_TSG` in OncoKB, consistent with its existing tumor-type mapping, which stays for the rules where direction matters.
   - Alternatives reviewed before permission was granted: CancerMine, IntOGen, UniProt keywords, NCG7 (site down). None offered a simple curated one-role-per-gene list.
@@ -602,7 +603,7 @@ Do the non-scoring changes (step 3) before the scoring changes (step 4), especia
    - ~~ClinMAVE downloader: check that a gene exists before exporting; stop writing `genes.txt` (5.2)~~ done in step 2
 4. **Scoring changes:**
    - SpliceAI: add `SpliceAI=1` to VEP, the SBP2 check (≤ 0.10), and the OP1 splicing line (≥ 0.20) (section 2). **Done (2026-12-04)**
-   - gene roles from OncoKB, replacing the dictionary roles; dual-role OVS1 policy (5.1)
+   - gene roles from OncoKB, replacing the dictionary roles; dual-role OVS1 policy (5.1). **Done (2026-12-04)**
    - functional lane: protein-level matching fallback, reading compressed ClinMAVE files (5.2)
    - hotspot lane: use the higher count of Cancer Hotspots and the supplement (OM3/OS3 only), plus the TERT non-coding table matched on genomic position (5.4, 5.7)
    - predictive lane: CIViC assertions as a second OS1/OM4 source (5.8)
