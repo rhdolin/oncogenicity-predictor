@@ -4,6 +4,8 @@
 
 This document is the working specification for the oncogenicity evidence pipelines, the current overall score aggregation layer, and the current single-Observation prediction rendering.
 
+It describes algorithm version 2 (`ALGORITHM_VERSION` in `app/version.py`; changes listed in [CHANGELOG.md](../CHANGELOG.md)). The version 1 rules are in this file at the `v1.0.0` tag.
+
 - The architecture document describes where evidence and scoring fit in the system.
 - This document defines the rule logic, data dependencies, and response semantics for each evidence pipeline.
 - The final client-facing prediction payload does not include `AnnotatedVariant` or `NormalizedVariant` objects.
@@ -62,7 +64,7 @@ Current field meanings:
 - `status`: currently constrained to `applied`, `suppressed`, or `not_available`
 - `suppressionReason`: top-level explanation when a matched criterion is excluded from final scoring
 - `source`: immediate source or pipeline label used by the rule
-- `matchedData`: structured audit trail for the decision when available
+- `matchedData`: structured audit trail for the decision when available. Lanes that consult curated local data (hotspots, predictive, OM1, OP2, functional) include `matchedData.dataSnapshots`, giving the snapshot date (and source version, where known) of each source used, e.g. `{"clinmave": {"source": "ClinMAVE", "snapshotDate": "2026-12-04"}}`
 - `dataAbsentReason`: reason token used when the pipeline is not available
 
 Current status semantics are intentionally narrow:
@@ -97,7 +99,7 @@ The current predictor implementation collapses VEP population output into:
 
 These values are derived from Ensembl REST VEP `colocated_variants[].frequencies` fields.
 
-More specifically, the repository does not query a standalone gnomAD release directly. It calls the current-assembly Ensembl REST VEP endpoint and uses the gnomAD frequency fields that VEP returns. In v1 that means:
+More specifically, the repository does not query a standalone gnomAD release directly. It calls the current-assembly Ensembl REST VEP endpoint and uses the gnomAD frequency fields that VEP returns. That means:
 
 - gnomAD exomes overall and subpopulation fields: `gnomade` and `gnomade_*`
 - gnomAD genomes overall and subpopulation fields: `gnomadg` and `gnomadg_*`
@@ -127,7 +129,7 @@ The scoring rule is driven by one effective allele frequency chosen in this orde
 - else effective AF `> 0.01` -> `SBS1`, score `-4`
 - else -> `OP4`, score `1`
 
-This means the current v1 policy treats both of these as `OP4`:
+This means the current policy treats both of these as `OP4`:
 
 - complete absence from controls
 - low frequency less than or equal to `1%`
@@ -141,7 +143,7 @@ This means the current v1 policy treats both of these as `OP4`:
 
 ### Purpose
 
-The computational pipeline applies a narrow rule set using Ensembl VEP-exposed `CADD` and `FATHMM-XF` annotations.
+The computational pipeline applies a narrow rule set using Ensembl VEP-exposed `CADD`, `SpliceAI`, and `FATHMM-XF` annotations.
 
 ### Current Upstream Inputs
 
@@ -152,14 +154,18 @@ The current annotation step populates:
 - `computationalAnnotation.fathmmXfCoding.prediction`
 - `computationalAnnotation.fathmmXfCoding.score`
 - `computationalAnnotation.fathmmXfCoding.rankscore`
+- `computationalAnnotation.spliceAi.maxDeltaScore` (maximum of the SpliceAI acceptor/donor gain/loss delta scores)
 - `basicAnnotation.mostSevereConsequence`
 
 These values currently come from Ensembl REST VEP with:
 
-- `CADD=true`
+- `CADD=1` (the CADD plugin, scoring from the genome-wide CADD files; `CADD=true` does not enable it)
 - `dbNSFP=ALL`
+- `SpliceAI=1` (precomputed scores: SNVs, 1-base insertions, deletions up to 4 bases; larger indels have none)
 
 The implementation extracts the needed `FATHMM-XF` fields from the returned `dbNSFP` payload because explicit field requests proved unreliable for this repository.
+
+CADD is taken only from the CADD plugin's output, recognized by a numeric raw score. dbNSFP writes fields with the same names (`cadd_phred`, `cadd_raw`, with `.` for a missing raw score) whose values are wrong for many variants, so they are never used. If the main response carries no plugin CADD, a separate CADD-only VEP request is made; if that has none either, CADD is unavailable. `computationalAnnotation.cadd.source` and `matchedData.caddSource` record `cadd_plugin` or `cadd_plugin_dedicated_request`.
 
 ### Current Rule Order
 
@@ -169,7 +175,7 @@ The implementation extracts the needed `FATHMM-XF` fields from the returned `dbN
 
 ### Current Rule Mapping
 
-- `OP1` when `CADD PHRED >= 15`, including non-missense variants
+- `OP1` when `CADD PHRED >= 15` or SpliceAI max delta score `>= 0.20` (ClinGen SVI threshold supporting a splicing effect, Walker et al. 2023), including non-missense variants. It is a single `OP1` (+1) whichever lines fire; `matchedData.op1Lines` lists them (`CADD`, `SpliceAI`). Without SpliceAI scores, `OP1` uses CADD alone. Because `OP1` is evaluated first, a predicted splicing effect also prevents `SBP1`
 - `SBP1` when all of the following are true:
 - `mostSevereConsequence == "missense_variant"`
 - `CADD PHRED < 15`
@@ -180,19 +186,21 @@ Low `CADD` alone does not trigger `SBP1`. Non-missense variants are not eligible
 ### Current Availability Semantics
 
 - `not_available` when annotation failed
-- `not_available` when `CADD` is unavailable
+- `not_available` when `CADD` is unavailable, unless the SpliceAI line applies `OP1`
 - `applied` score `0` when computational data was sufficient to evaluate the implemented rule set but no code fired
 
 ## Hotspots Pipeline
 
 ### Purpose
 
-The hotspots pipeline evaluates the bundled Cancer Hotspots workbook against transcript-level protein consequences.
+The hotspots pipeline evaluates the bundled Cancer Hotspots workbook, a cBioPortal hotspot supplement, and a small non-coding hotspot table against the variant.
 
 ### Current Data Source
 
 - local workbook: `data/hotspots_v2.xlsx`
 - source provenance: [Cancer Hotspots](https://www.cancerhotspots.org/#/home)
+- supplement: `data/hotspots_supplement.csv`, unique-patient counts per residue and per single-residue protein change from public cBioPortal cohorts, including hematologic cancers (built by `app/services/utilities/hotspot_supplement_builder.py`; cohorts and rules in its manifest). Only changes seen in at least 10 patients are kept
+- non-coding table: `data/noncoding_hotspots.csv`, recurrent TERT promoter variants with tumor-sample counts from MSK-IMPACT 2017
 
 ### Current Data Access Strategy
 
@@ -207,18 +215,20 @@ The hotspots pipeline evaluates the bundled Cancer Hotspots workbook against tra
 - SNVs require exact match on gene, amino-acid position, reference amino acid, and alternate amino acid
 - indels are supported only when the transcript consequence can be compared directly to the workbook's native event representation
 - there is no separate indel normalization layer beyond the current direct event matching
+- SNVs: the residue count (`mutationCount`) and the same-change count (`variantCount`) are each the higher of Cancer Hotspots and the supplement, not the sum (ties go to Cancer Hotspots); `matchedData.countSources` records which source supplied each count, alongside both sources' raw counts. The supplement contributes only when it contains the exact protein change; a supplement residue count alone creates no evidence. Indels use Cancer Hotspots only
+- non-coding variants: matched on the normalized GRCh38 genomic HGVS (e.g. `NC_000005.10:g.1295113G>A`, TERT C228T) before the gene-symbol requirement, since promoter variants normalize without a gene symbol
 
 ### Current Rule Mapping
 
 - `OS3` when hotspot `mutation_count >= 50` and exact protein-event `variant_count >= 10`, score `4`
 - `OM3` when exact protein-event `variant_count >= 10` but `OS3` does not apply, score `2`
-- `OP3` when exact protein-event `variant_count` is between `1` and `9`, score `1`
+- `OP3` when exact protein-event `variant_count` is between `1` and `9`, score `1`. `OP3` comes only from Cancer Hotspots, whose residues are statistically defined hotspots; the supplement and the non-coding table never supply `OP3`
 - else score `0`
 
 ### Current Availability Semantics
 
 - `not_available` when annotation failed
-- `not_available` when the normalized gene symbol is unavailable
+- `not_available` when the normalized gene symbol is unavailable and the variant is not in the non-coding table
 - `not_available` when the local hotspot workbook is missing or unreadable
 - `applied` score `0` when no transcript consequence yields a defensible hotspot match
 
@@ -237,15 +247,20 @@ The current implementation depends on:
 - `normalizedVariant.protein.hgvs_3letter`
 - `basicAnnotation.mostSevereConsequence`
 - `computationalAnnotation.phyloP100wayVertebrate`
+- `computationalAnnotation.spliceAi.maxDeltaScore`
 - optional `tumorType`
-- local gene-role metadata in `data/_Dict_Gene.csv`
+- local gene roles from the OncoKB Cancer Gene List, `data/OncoKB_CancerGeneList.tsv` (`Gene Type`: `ONCOGENE`, `TSG`, `ONCOGENE_AND_TSG`; other values or absent genes have no role)
 - ClinVar E-utilities search and summary lookups
+- local CIViC oncogenicity assertion snapshot, `data/civic/oncogenicity_assertions.tsv` (Accepted and Submitted assertions)
 
 ### Current Role Resolution Policy
 
-Most genes resolve directly from `data/_Dict_Gene.csv` as oncogene, tumor suppressor gene, both, or neither.
+Genes resolve from the OncoKB Cancer Gene List as oncogene, tumor suppressor gene, both (`ONCOGENE_AND_TSG`), or neither.
 
-`GATA3` is currently the main dual-role case. Predictive interpretation uses optional `tumorType` to resolve whether the queried context should behave as oncogene or tumor suppressor gene. If a dual-role gene cannot be resolved for the supplied tumor type, role-dependent predictive rules are treated as unavailable rather than evaluated as neutral.
+For dual-role genes, optional `tumorType` can resolve whether the queried context behaves as oncogene or tumor suppressor gene; `GATA3` is currently the only gene with a tumor-type mapping.
+
+- `OVS1` (dual-role policy): a null variant in a dual-role gene is treated as acting through its tumor suppressor role, since loss of function is the tumor suppressor mechanism, so `OVS1` applies without a tumor type (`matchedData.ovs1RoleBasis = "dual_role_policy"`). If the supplied tumor type explicitly maps the gene to oncogene (e.g. `GATA3` in `Hodgkin Lymphoma`), `OVS1` is not applied.
+- `OM2` and other direction-dependent rules: if a dual-role gene cannot be resolved for the supplied tumor type, those rules are treated as unavailable rather than evaluated as neutral.
 
 ### Current Rule Order
 
@@ -258,24 +273,34 @@ Most genes resolve directly from `data/_Dict_Gene.csv` as oncogene, tumor suppre
 
 ### Current Rule Mapping
 
-- `OVS1`, score `8`: null variant in a resolved tumor suppressor gene context
-- `OS1`, score `4`: same amino acid change as a previously established somatic oncogenic ClinVar variant
+- `OVS1`, score `8`: null variant in a resolved tumor suppressor gene context, or in a dual-role gene unless the tumor type maps it to oncogene
+- `OS1`, score `4`: same amino acid change as a variant established as oncogenic by ClinVar (somatic oncogenicity classification) or by a CIViC oncogenicity assertion
 - `OM2`, score `2`: in-frame insertion or deletion in a resolved oncogene or tumor suppressor gene context, or `stop_lost` in a resolved tumor suppressor gene context
-- `SBP2`, score `-1`: synonymous variant with `phyloP100wayVertebrate < 2.0` (conservation score)
-- `OM4`, score `2`: missense variant at an amino-acid residue where a different missense variant is established as somatic oncogenic in ClinVar
+- `SBP2`, score `-1`: synonymous variant with `phyloP100wayVertebrate < 2.0` (conservation score) and SpliceAI max delta score `<= 0.10` (ClinGen SVI threshold for no splicing impact). Horak's SBP2 requires that splicing predictors show no impact. If SpliceAI is unavailable, `SBP2` uses the conservation check alone; `matchedData.sbp2SplicingCheck` records `no_predicted_impact`, `predicted_impact` (SBP2 not applied), or `spliceai_unavailable`
+- `OM4`, score `2`: missense variant at an amino-acid residue where a different missense variant is established as oncogenic in ClinVar or by a CIViC oncogenicity assertion
 
 ### Current ClinVar Match Policy
 
 - ClinVar ESearch uses fielded queries built from gene plus protein tokens
 - Entrez `[varnam]` search is not treated as exact matching
-- returned ClinVar summaries are filtered locally against exact protein aliases before `OS1` or `OM4` is applied
-- ClinVar lookup failure is treated as `not_available` for the affected rule path rather than as a neutral score `0`
+- returned ClinVar summaries are compared on the protein change in the record's title (its preferred transcript, normally MANE Select, e.g. `(p.Gly464Val)`), not on the `protein_change` alias list, which mixes residue numbers from every isoform
+- `OS1` requires the same one-letter protein change; `OM4` requires the ClinVar change to be a different missense change (not nonsense or synonymous) at the same residue
+- ClinVar lookup failure is treated as `not_available` for the affected rule path rather than as a neutral score `0`, unless CIViC establishes the variant
+
+### Current CIViC Match Policy
+
+- assertions count when their significance is Oncogenic or Likely Oncogenic and their status is Accepted or Submitted; the assertion's disease does not matter (OS1/OM4 are not tumor-type dependent) but is recorded
+- only single-variant `GeneVariant` assertions are indexed; fusions and multi-variant molecular profiles are skipped
+- `OS1`: the CIViC variant has the same ClinGen Allele Registry ID as the queried variant, or the same gene and one-letter protein change (e.g. `D835Y`)
+- `OM4`: a CIViC missense variant at the same gene and residue with a different alternate amino acid
+- ClinVar and CIViC are both checked; `matchedData.establishedBy` lists `ClinVar`, `CIViC`, or both, and `matchedData.civicAssertions` gives each matched assertion's ID, status, significance, disease, variant, CAID, and how it matched
+- the snapshot is loaded once into memory; no CIViC calls are made at prediction time
 
 ### Current Availability Semantics
 
 - `not_available` when annotation failed
 - `not_available` when required local fields for a rule path are unavailable, such as missing gene symbol, missing residue token, or missing `phyloP`
-- `not_available` when a dual-role gene requires tumor type but tumor type is missing or unresolved for the current mapping
+- `not_available` when a direction-dependent rule (e.g. `OM2`) needs a dual-role gene resolved but tumor type is missing or unresolved for the current mapping
 - `not_available` when the relevant ClinVar lookup fails
 - `applied` score `0` when the pipeline had enough information to evaluate the current predictive rule set but no rule fired
 
@@ -292,8 +317,8 @@ The current implementation depends on:
 - `normalizedVariant.geneSymbol`
 - `normalizedVariant.transcript_hgvs.mane_select_b38`
 - optional `tumorType`
-- local ClinMAVE files under `data/clinmave/variants.<GENE>.csv`
-- local gene-role metadata in `data/_Dict_Gene.csv`
+- local ClinMAVE files under `data/clinmave/variants.<GENE>.csv.gz` (gzip-compressed ClinMAVE exports; panel rule and provenance in `data/clinmave/SOURCE.md`)
+- local gene roles from the OncoKB Cancer Gene List, `data/OncoKB_CancerGeneList.tsv` (`Gene Type`: `ONCOGENE`, `TSG`, `ONCOGENE_AND_TSG`; other values or absent genes have no role)
 
 ClinMAVE `Identifier` values are normalized from forms like:
 
@@ -303,13 +328,14 @@ to transcript HGVS strings like:
 
 - `NM_000051.4:c.283C>T`
 
-The pipeline then performs exact equality matching against `mane_select_b38`.
+The pipeline first performs exact equality matching against `mane_select_b38`, then, for missense variants only, a protein-level fallback.
 
 ### Current Match Policy
 
-- primary and only v1 match key: `normalizedVariant.transcript_hgvs.mane_select_b38`
-- match requires exact string equality after ClinMAVE identifier normalization
-- no fallback to alternate transcript, protein, or genomic matching in v1
+- primary match key: `normalizedVariant.transcript_hgvs.mane_select_b38`, by exact string equality after ClinMAVE identifier normalization
+- protein-level fallback, only if the exact match finds nothing and the most severe consequence is `missense_variant`: match ClinMAVE rows with the same three-letter missense change (parsed from the `(p.…)` part of the ClinMAVE `Identifier`, e.g. `p.Arg175His`) on the same transcript accession, ignoring version. A different nucleotide change producing the same amino-acid change therefore matches. Synonymous, truncating, and indel variants use exact matching only
+- `matchedData.matchType` records `exact` or `protein`; `matchingClinmaveIdentifiers` lists the matched rows, `maneSelectB38` is the queried variant and `clinmaveTranscriptHgvs` the matched ClinMAVE row's transcript HGVS
+- no fallback to alternate transcripts or genomic matching
 - if the queried gene is not present in the retained ClinMAVE panel, return `not_available`
 - if the gene is present but the variant is not found, return `not_available`
 
@@ -329,9 +355,7 @@ Current interpretation:
 
 ### Current Gene Role Policy
 
-Most retained genes resolve directly to oncogene or tumor suppressor gene using `data/_Dict_Gene.csv`.
-
-`GATA3` is currently treated as a dual-role gene and requires `tumorType` to resolve role:
+Genes resolve to oncogene or tumor suppressor gene using the OncoKB Cancer Gene List. Dual-role (`ONCOGENE_AND_TSG`) genes need `tumorType` to resolve the functional direction; without a resolvable tumor type the result is `not_available`. `GATA3` is currently the only dual-role gene with a tumor-type mapping:
 
 - oncogene contexts: `Peripheral T-Cell Lymphoma`, `T-Cell Acute Lymphoblastic Leukemia`, `Hodgkin Lymphoma`, `Neuroblastoma`, `T-Cell Lymphoblastic Lymphoma`
 - tumor suppressor gene contexts: `Breast Cancer`, `Urothelial Carcinoma`, `Bladder Carcinoma`, `Renal Cell Carcinoma`, `Parathyroid Carcinoma`
@@ -345,7 +369,7 @@ Most retained genes resolve directly to oncogene or tumor suppressor gene using 
 - tumor suppressor gene + `Functionally normal` -> `SBS2`, score `-4`
 - oncogene + `Loss-of-function` -> score `0`, `applied`
 - tumor suppressor gene + `Gain-of-function` -> score `0`, `applied`
-- conflicting ClinMAVE classifications for the same exact matched transcript HGVS -> score `0`, `applied`
+- conflicting ClinMAVE classifications among the matched rows (exact or protein-level) -> score `0`, `applied`
 
 ### Current Availability Semantics
 
@@ -356,11 +380,11 @@ Most retained genes resolve directly to oncogene or tumor suppressor gene using 
 - `not_available` when the gene is supported but the variant is not found
 - `not_available` when tumor-type context is required but missing or unresolved
 - `applied` when a ClinMAVE row is found and evaluated, including score `0` outcomes
-- `applied` when exact-match ClinMAVE rows are found but contain conflicting classifications, in which case the statement explains that no functional rule is applied
+- `applied` when matched ClinMAVE rows are found but contain conflicting classifications, in which case the statement explains that no functional rule is applied
 
 ### Current Data Access Strategy
 
-- ClinMAVE gene CSVs are loaded lazily, one gene at a time, on first use
+- ClinMAVE gene CSVs are read directly from their compressed files, lazily, one gene at a time, on first use
 - parsed rows are cached in memory for the life of the process
 - the pipeline does not preload all retained ClinMAVE files at startup
 
@@ -373,7 +397,7 @@ The OM1 pipeline evaluates whether a localized protein-altering variant falls wi
 ### Current Data Source
 
 - local CSV: `data/om1_clingen_domains_seed.csv`
-- source provenance: ClinGen CSPEC, materialized into a local MANE-anchored working table
+- source provenance: ClinGen CSPEC, materialized into a local MANE-anchored working table by `app/services/utilities/clingen_om1_seed_builder.py` for the OncoKB oncogene/TSG genes; ranges stated in prose that the builder cannot parse are kept in `data/om1_clingen_extracted_ranges.csv` and re-verified against the current ClinGen text on every build
 
 ### Current Data Access Strategy
 
@@ -485,7 +509,7 @@ Current adjusted scoring considers these evidence lanes:
 
 Suppressed and `not_available` lanes do not contribute to the final numeric score.
 
-If all evidence lanes are `not_available`, the service does not emit a synthetic zero-score classification. Instead, the overall prediction is marked unavailable with `overallScore = null`, `overallClassification = null`, a top-level `dataAbsentReason`, and a top-level `predictionStatement`.
+If all evidence lanes are `not_available`, the service does not emit a synthetic zero-score classification. Instead, the overall prediction is marked unavailable with `overallScore = null`, `overallClassification = null`, a top-level `dataAbsentReason`, and a top-level `predictionStatement`. When the cause is a VEP annotation failure, the summary also includes a top-level `annotationError` (source, message, attempted queries, and per-query-form failure causes); it is `null` otherwise. The FHIR Observation is unchanged by this field.
 
 Current score-to-classification mapping is:
 
@@ -497,7 +521,7 @@ Current score-to-classification mapping is:
 
 ## Current Deferred Caveats
 
-The current v1 implementation intentionally does not attempt to encode the full set of disease-specific, gene-specific, and expert-panel-specific caveats that appear across published interpretation frameworks. That includes population-threshold overrides, assay-strength downgrades, transcript and splicing caveats, domain-specific exceptions, and other special-case logic that often depends on narrow curation context. The current implementation therefore follows a smaller automated core rule set and will sometimes disagree with manually curated pipelines even when the high-level rule names appear aligned.
+The current implementation intentionally does not attempt to encode the full set of disease-specific, gene-specific, and expert-panel-specific caveats that appear across published interpretation frameworks. That includes population-threshold overrides, assay-strength downgrades, transcript and splicing caveats, domain-specific exceptions, and other special-case logic that often depends on narrow curation context. The current implementation therefore follows a smaller automated core rule set and will sometimes disagree with manually curated pipelines even when the high-level rule names appear aligned.
 
 The highest-priority deferred caveats are:
 
@@ -506,7 +530,7 @@ The highest-priority deferred caveats are:
 - hotspot caution for truncating-variant-driven hotspots
 - functional evidence downgrading when underlying studies are partial, conflicting, or otherwise insufficient to fully satisfy `OS2` or `SBS2`
 - population-threshold refinement for hereditary cancer predisposition genes where gene-specific germline guidance should influence frequency cutoffs
-- broader expert-panel and disease-specific exception handling for rules whose practical use depends on curated context beyond the generic v1 logic
+- broader expert-panel and disease-specific exception handling for rules whose practical use depends on curated context beyond the generic logic
 
 ## Current Prediction Rendering
 
@@ -516,7 +540,8 @@ Current rendering intent:
 
 - `Observation.code`: temporary code for oncogenicity prediction
 - `Observation.issued`: timestamp when the service generated the prediction
-- `Observation.extension`: custom extension carrying the originally submitted variant string in `valueString`
+- `Observation.extension`: custom extension carrying the originally submitted variant string in `valueString`; when `tumorType` was supplied, a second extension, `https://oncogenicity-predictor.example/fhir/StructureDefinition/tumor-type`, carries it in `valueString` (omitted otherwise; batch requests copy it onto every Observation)
+- `Observation.method`: `coding[0]` identifies the algorithm (`code` `oncogenicity-predictor`) and carries its version in `coding[0].version` (e.g. `2.0.0`); `text` is a human-readable form such as `OncogenicityPredictor v2.0.0 (https://github.com/rhdolin/oncogenicity-predictor)`. Clients should read the version from `coding[0].version`, not parse the text
 - `Observation.valueInteger`: overall numeric score when available
 - `Observation.interpretation`: final overall classification when available
 - `Observation.dataAbsentReason`: top-level unavailable-prediction signal when no evidence lanes are evaluable
@@ -544,8 +569,8 @@ The final client-facing result does not embed `AnnotatedVariant` or `NormalizedV
 - `matchedData`
 - `evidenceStatement`
 
-## Known v1 Gaps
+## Known Gaps
 
-- some evidence policies remain intentionally narrow, especially exact-match functional lookups and the small curated OP2 rule table
+- some evidence policies remain intentionally narrow, especially transcript-specific functional lookups (exact match plus a missense protein-level fallback) and the small curated OP2 rule table
 - many disease-specific, gene-specific, and expert-panel-specific caveats remain documented limitations rather than automated logic
 - generic thresholds and rule mappings are still used in places where mature frameworks apply narrower population, transcript, domain, or assay-specific exceptions

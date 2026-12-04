@@ -1,0 +1,55 @@
+# Changelog
+
+All notable changes to the oncogenicity predictor, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+Versions follow semantic versioning keyed to scoring behaviour:
+
+- **major**: any change that can alter a score, evidence code, or classification
+- **minor**: output or API additions that change no score, and curated-data refreshes
+- **patch**: fixes with no intended scoring change, and documentation
+
+The running version is reported by `GET /health` and in each FHIR Observation's `method.coding[0].version`.
+
+## [2.0.0] - 2026-12-04
+
+### Scoring changes
+
+- **SpliceAI:** OP1 now also applies when the SpliceAI maximum delta score is ≥ 0.20 (predicted splicing effect), in addition to CADD ≥ 15. SBP2 now also requires a SpliceAI maximum delta score ≤ 0.10 (no predicted splicing impact); without SpliceAI scores it uses the conservation check alone.
+- **Gene roles** now come from the OncoKB Cancer Gene List (oncogene, tumor suppressor, or both), replacing the previous gene dictionary. This affects OVS1, OM2, and the functional lane.
+- **OVS1** now applies to null variants in genes with both oncogene and tumor suppressor roles without requiring `tumorType`, unless the supplied tumor type maps the gene to oncogene.
+- **OS1/OM4:** CIViC oncogenicity assertions (Accepted or Submitted; Oncogenic or Likely Oncogenic) now establish a variant as oncogenic, alongside ClinVar.
+- **OS1/OM4 ClinVar matching** now compares the protein change in the ClinVar record's title (preferred transcript) instead of every isoform alias. OM4 now requires the established change to be missense.
+- **Hotspots:** residue and same-change counts are now the higher of Cancer Hotspots and a cBioPortal supplement that adds hematologic cohorts. The supplement can supply OM3/OS3 but never OP3. Recurrent TERT promoter variants (e.g. C228T, C250T) are now matched by genomic position.
+- **Functional lane:** missense variants with no exact ClinMAVE match now match the same amino-acid change on the same transcript. The ClinMAVE panel is expanded from 26 to 202 genes (every ClinMAVE gene with an OncoKB role).
+- **OM1:** the ClinGen domain table now covers all OncoKB oncogene/tumor suppressor genes, including verified residue ranges extracted from ClinGen rule text for 9 more genes (18 genes in total).
+- **CADD fix:** CADD scores now come from Ensembl VEP's CADD plugin. Previously they came from dbNSFP's copy, which is wrong for many variants. This can change OP1 and SBP1.
+
+### API / output changes
+
+- FHIR Observation: new `tumor-type` extension when `tumorType` is supplied (copied onto every Observation in a batch).
+- FHIR Observation: `method` now has a `coding` whose `version` carries the predictor version (e.g. `2.0.0`); `method.text` also shows the full version.
+- `/summarizeEvidence`: new `algorithmVersion`, `tumorType`, and `annotationError` (cause of a VEP annotation failure, per query form) fields.
+- `matchedData` records the curated-data snapshot each lane used (`dataSnapshots`), plus the new provenance fields (e.g. `op1Lines`, `matchType`, `countSources`, `establishedBy`, `civicAssertions`, `caddSource`).
+- `GET /` and `GET /health` report the algorithm version; `/health` also reports each curated data source's snapshot date.
+
+### Reliability
+
+- VEP calls are retried on timeouts, network errors, 429, and 5xx, honoring `Retry-After`. In the v1 evaluation, 20 ClinVar variants failed annotation; all now evaluate.
+
+### Data
+
+- OncoKB Cancer Gene List, data version v7.8 (downloaded 2026-12-04).
+- ClinMAVE snapshot 2026-12-03/04, 202 genes, stored compressed.
+- CIViC oncogenicity assertions snapshot 2026-12-04.
+- cBioPortal hotspot supplement snapshot 2026-12-03 (MSK-IMPACT 50K, plus the largest public AML, MDS, CLL, and DLBCL cohorts).
+- TERT promoter hotspot table (MSK-IMPACT 2017).
+- ClinGen OM1 domain table rebuilt 2026-12-04.
+- Monthly automated data refresh that opens a pull request for review when data changes, with sanity checks that keep the previous data if a download looks wrong.
+
+### Evaluation
+
+Compared with v1 (details in `evaluation/output/v2/evaluation-review-v2.md`): oncogenic variants undercalled fell from 78 to 47 across the three reference sets. Category agreement: Horak 71.3% → 78.7%, OncoV1Manual 71.9% → 80.7%, ClinVar 88.2% → 88.0%.
+
+## [1.0.0] - 2026-10-05
+
+- Initial versioned release: the algorithm evaluated on 2026-09-22 (tagged retrospectively on 2026-12-04).

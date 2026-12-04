@@ -1,8 +1,15 @@
-"""ClinMAVE-backed functional evidence scoring."""
+"""ClinMAVE-backed functional evidence scoring.
+
+Matching (docs/v2-design.md section 5.2): first the exact MANE Select transcript
+HGVS. If that finds nothing and the variant is missense, fall back to the same
+amino-acid change on the same transcript accession (ignoring version), so a
+different nucleotide change producing the same missense change matches.
+"""
 
 from __future__ import annotations
 
 import csv
+import gzip
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +34,11 @@ CLASSIFICATION_GOF = "Gain-of-function"
 CLASSIFICATION_LOF = "Loss-of-function"
 
 IDENTIFIER_TRANSCRIPT_HGVS_RE = re.compile(r"^(NM_[0-9]+\.[0-9]+)\([^)]+\):(c\.[^ ]+)")
+IDENTIFIER_PROTEIN_RE = re.compile(r"\(p\.([^)]*)\)\s*$")
+MISSENSE_PROTEIN_RE = re.compile(r"^p?\.?\(?([A-Z][a-z]{2})(\d+)([A-Z][a-z]{2})\)?$")
+NON_MISSENSE_AMINO_ACIDS = {"Ter", "Xaa"}
+MATCH_TYPE_EXACT = "exact"
+MATCH_TYPE_PROTEIN = "protein"
 
 
 @dataclass(slots=True)
@@ -43,7 +55,14 @@ class ClinMaveRow:
     publication: str
 
 
-_GENE_INDEX_CACHE: dict[str, dict[str, list[ClinMaveRow]]] = {}
+@dataclass(slots=True)
+class ClinMaveGeneIndex:
+    by_transcript_hgvs: dict[str, list[ClinMaveRow]]
+    # (transcript accession without version, three-letter missense change e.g. "Arg175His")
+    by_protein_change: dict[tuple[str, str], list[ClinMaveRow]]
+
+
+_GENE_INDEX_CACHE: dict[str, ClinMaveGeneIndex] = {}
 
 
 def build_functional_evidence(
@@ -90,7 +109,12 @@ def build_functional_evidence(
             },
         )
 
-    matched_rows = gene_index.get(mane_select_b38)
+    match_type = MATCH_TYPE_EXACT
+    matched_rows = gene_index.by_transcript_hgvs.get(mane_select_b38)
+    protein_key = _protein_match_key(annotated_variant, mane_select_b38)
+    if matched_rows is None and protein_key is not None:
+        matched_rows = gene_index.by_protein_change.get(protein_key)
+        match_type = MATCH_TYPE_PROTEIN
     if matched_rows is None:
         return _build_not_available_result(
             statement=(
@@ -101,8 +125,10 @@ def build_functional_evidence(
                 "gene": gene,
                 "tumorType": tumor_type,
                 "maneSelectB38": mane_select_b38,
+                "proteinChangeChecked": f"p.{protein_key[1]}" if protein_key else None,
             },
         )
+    matched_on = mane_select_b38 if match_type == MATCH_TYPE_EXACT else f"protein change p.{protein_key[1]}"
 
     classifications = {
         row.functional_classification
@@ -115,12 +141,12 @@ def build_functional_evidence(
             evidenceCode=None,
             evidenceStatement=(
                 "ClinMAVE contains conflicting functional classifications for "
-                f"gene {gene} and variant {mane_select_b38}; no functional "
+                f"gene {gene} and {matched_on}; no functional "
                 "evidence rule is applied."
             ),
             status="applied",
             source="clinmave",
-            matchedData=_build_matched_data(matched_rows, gene, tumor_type, None),
+            matchedData=_build_matched_data(matched_rows, gene, tumor_type, None, match_type, mane_select_b38),
         )
 
     matched_row = matched_rows[-1]
@@ -149,11 +175,13 @@ def build_functional_evidence(
                 gene,
                 tumor_type,
                 resolved_role,
+                match_type,
+                mane_select_b38,
             ),
         )
 
     classification = matched_row.functional_classification
-    matched_data = _build_matched_data(matched_rows, gene, tumor_type, resolved_role)
+    matched_data = _build_matched_data(matched_rows, gene, tumor_type, resolved_role, match_type, mane_select_b38)
 
     if resolved_role == GENE_ROLE_ONCOGENE and classification == CLASSIFICATION_GOF:
         return EvidenceResult(
@@ -260,14 +288,19 @@ def _build_matched_data(
     gene: str,
     tumor_type: TumorType | None,
     resolved_role: str | None,
-) -> dict[str, str | None]:
+    match_type: str,
+    mane_select_b38: str,
+) -> dict[str, object]:
     matched_row = matched_rows[-1]
     return {
         "gene": gene,
         "tumorType": tumor_type,
         "resolvedGeneRole": resolved_role,
+        "matchType": match_type,
         "clinmaveIdentifier": matched_row.identifier,
-        "maneSelectB38": matched_row.transcript_hgvs,
+        "matchingClinmaveIdentifiers": [row.identifier for row in matched_rows],
+        "maneSelectB38": mane_select_b38,
+        "clinmaveTranscriptHgvs": matched_row.transcript_hgvs,
         "functionalClassification": matched_row.functional_classification,
         "functionalDescription": matched_row.functional_description,
         "molecularConsequence": matched_row.molecular_consequence,
@@ -283,18 +316,47 @@ def _build_matched_data(
     }
 
 
-def _get_gene_index(gene: str) -> dict[str, list[ClinMaveRow]] | None:
+def _protein_match_key(annotated_variant: AnnotatedVariant, mane_select_b38: str) -> tuple[str, str] | None:
+    """Key for the protein-level fallback, or None if the variant is not a missense substitution."""
+    basic = annotated_variant.basicAnnotation
+    if basic is None or basic.mostSevereConsequence != "missense_variant":
+        return None
+    change = _parse_missense_change(annotated_variant.normalizedVariant.protein.hgvs_3letter)
+    if change is None:
+        return None
+    return (_transcript_accession(mane_select_b38), change)
+
+
+def _parse_missense_change(protein_hgvs: str | None) -> str | None:
+    """Return e.g. "Arg175His" for a missense substitution, else None."""
+    if not protein_hgvs:
+        return None
+    match = MISSENSE_PROTEIN_RE.match(protein_hgvs.split(":")[-1].strip())
+    if match is None:
+        return None
+    ref, position, alt = match.groups()
+    if ref == alt or ref in NON_MISSENSE_AMINO_ACIDS or alt in NON_MISSENSE_AMINO_ACIDS:
+        return None
+    return f"{ref}{position}{alt}"
+
+
+def _transcript_accession(transcript_hgvs: str) -> str:
+    return transcript_hgvs.split(":", 1)[0].split(".", 1)[0]
+
+
+def _get_gene_index(gene: str) -> ClinMaveGeneIndex | None:
     gene = gene.upper()
     cached = _GENE_INDEX_CACHE.get(gene)
     if cached is not None:
         return cached
 
-    path = CLINMAVE_DATA_DIR / f"variants.{gene}.csv"
+    path = CLINMAVE_DATA_DIR / f"variants.{gene}.csv.gz"
     if not path.exists():
         return None
 
     rows_by_transcript_hgvs: dict[str, list[ClinMaveRow]] = {}
-    with path.open(newline="", encoding="utf-8-sig") as handle:
+    rows_by_protein_change: dict[tuple[str, str], list[ClinMaveRow]] = {}
+    with gzip.open(path, mode="rt", newline="", encoding="utf-8-sig") as handle:
         reader = csv.DictReader(handle)
         identifier_column = (reader.fieldnames or ["Identifier"])[0]
         for row in reader:
@@ -302,29 +364,37 @@ def _get_gene_index(gene: str) -> dict[str, list[ClinMaveRow]] | None:
             transcript_hgvs = _normalize_identifier_to_transcript_hgvs(identifier)
             if transcript_hgvs is None:
                 continue
-            rows_by_transcript_hgvs.setdefault(transcript_hgvs, []).append(
-                ClinMaveRow(
-                    identifier=identifier,
-                    transcript_hgvs=transcript_hgvs,
-                    gene=(row.get("Gene name") or gene).strip().upper(),
-                    functional_classification=(
-                        row.get("Functional classification") or ""
-                    ).strip(),
-                    functional_description=(
-                        row.get("Functional description") or ""
-                    ).strip(),
-                    molecular_consequence=(
-                        row.get("Molecular consequence") or ""
-                    ).strip(),
-                    phenotype=(row.get("Phenotype") or "").strip(),
-                    dataset_id=(row.get("Dataset ID") or "").strip(),
-                    score=(row.get("Score") or "").strip(),
-                    publication=(row.get("Publication") or "").strip(),
-                )
+            clinmave_row = ClinMaveRow(
+                identifier=identifier,
+                transcript_hgvs=transcript_hgvs,
+                gene=(row.get("Gene name") or gene).strip().upper(),
+                functional_classification=(
+                    row.get("Functional classification") or ""
+                ).strip(),
+                functional_description=(
+                    row.get("Functional description") or ""
+                ).strip(),
+                molecular_consequence=(
+                    row.get("Molecular consequence") or ""
+                ).strip(),
+                phenotype=(row.get("Phenotype") or "").strip(),
+                dataset_id=(row.get("Dataset ID") or "").strip(),
+                score=(row.get("Score") or "").strip(),
+                publication=(row.get("Publication") or "").strip(),
             )
+            rows_by_transcript_hgvs.setdefault(transcript_hgvs, []).append(clinmave_row)
+            protein_match = IDENTIFIER_PROTEIN_RE.search(identifier)
+            missense_change = _parse_missense_change(protein_match.group(1)) if protein_match else None
+            if missense_change is not None:
+                key = (_transcript_accession(transcript_hgvs), missense_change)
+                rows_by_protein_change.setdefault(key, []).append(clinmave_row)
 
-    _GENE_INDEX_CACHE[gene] = rows_by_transcript_hgvs
-    return rows_by_transcript_hgvs
+    index = ClinMaveGeneIndex(
+        by_transcript_hgvs=rows_by_transcript_hgvs,
+        by_protein_change=rows_by_protein_change,
+    )
+    _GENE_INDEX_CACHE[gene] = index
+    return index
 
 
 def _normalize_identifier_to_transcript_hgvs(identifier: str) -> str | None:

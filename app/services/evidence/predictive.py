@@ -15,6 +15,8 @@ import httpx
 from app.models.annotated_variant import AnnotatedVariant
 from app.models.prediction import EvidenceResult
 from app.models.tumor_types import TumorType
+from app.services.annotation.variant_annotator import AMINO_ACID_THREE_TO_ONE
+from app.services.evidence.civic_assertions import find_om4_assertions, find_os1_assertions
 from app.services.evidence.gene_roles import (
     GENE_ROLE_BOTH,
     GENE_ROLE_ONCOGENE,
@@ -47,6 +49,8 @@ OM2_SCORE = 2
 OM4_SCORE = 2
 SBP2_SCORE = -1
 SBP2_PHYLOP_THRESHOLD = 2.0
+# ClinGen SVI (Walker et al. 2023): SpliceAI max delta score <= 0.10 supports no splicing impact.
+SBP2_SPLICEAI_THRESHOLD = 0.10
 _last_ncbi_request_started_at = 0.0
 
 
@@ -152,6 +156,7 @@ def build_predictive_evidence(
     normalized_variant = annotated_variant.normalizedVariant
     consequence = annotated_variant.basicAnnotation.mostSevereConsequence
     phylo_p = annotated_variant.computationalAnnotation.phyloP100wayVertebrate
+    spliceai_max = annotated_variant.computationalAnnotation.spliceAi.maxDeltaScore
     gene = normalized_variant.geneSymbol
     gene_role = classify_base_gene_role(gene)
     resolved_gene_role = resolve_gene_role(gene, tumor_type)
@@ -172,6 +177,7 @@ def build_predictive_evidence(
         "tumorType": tumor_type,
         "mostSevereConsequence": consequence,
         "phyloP100wayVertebrate": phylo_p,
+        "spliceAiMaxDeltaScore": spliceai_max,
         "proteinChangeOneLetter": one_letter_change,
         "proteinChangeThreeLetter": three_letter_change,
         "residueTokenOneLetter": one_letter_residue,
@@ -192,14 +198,23 @@ def build_predictive_evidence(
                 )
             )
         elif gene_role == GENE_ROLE_BOTH and resolved_gene_role is None:
-            blockers.append(
-                (
-                    (
-                        "Predictive OVS1 evidence could not be evaluated because "
-                        f"gene {gene} requires tumor type to resolve predictive interpretation."
-                    ),
-                    "unsupported",
-                )
+            # Dual-role policy (docs/v2-design.md 5.1): loss of function is the
+            # tumor suppressor mechanism, so a null variant in an oncogene-and-TSG
+            # gene counts toward OVS1 without a tumor type. A supplied tumor type
+            # that explicitly maps the gene to oncogene still takes precedence
+            # (resolved_gene_role == oncogene, which does not reach this branch).
+            matched_data["ovs1RoleBasis"] = "dual_role_policy"
+            return EvidenceResult(
+                score=OVS1_SCORE,
+                evidenceCode="OVS1",
+                evidenceStatement=(
+                    f"{consequence} variant in {gene}, a gene with both oncogene and tumor suppressor roles; "
+                    "loss of function acts through its tumor suppressor role."
+                ),
+                status="applied",
+                source="predictive",
+                matchedData=matched_data,
+                dataAbsentReason=None,
             )
         elif resolved_gene_role == GENE_ROLE_TSG:
             return EvidenceResult(
@@ -231,6 +246,7 @@ def build_predictive_evidence(
                 one_letter_change,
                 three_letter_change,
                 matched_data,
+                caid=normalized_variant.identifiers.caid,
             )
             if os1_result is not None:
                 return os1_result
@@ -278,17 +294,33 @@ def build_predictive_evidence(
                 )
             )
         elif phylo_p < SBP2_PHYLOP_THRESHOLD:
-            return EvidenceResult(
-                score=SBP2_SCORE,
-                evidenceCode="SBP2",
-                evidenceStatement=(
-                    f"Synonymous variant with low conservation scores in {gene or 'unknown gene'}."
-                ),
-                status="applied",
-                source="predictive",
-                matchedData=matched_data,
-                dataAbsentReason=None,
-            )
+            # Horak SBP2 also requires that splicing predictors show no impact.
+            # Without SpliceAI scores, fall back to the conservation-only check.
+            if spliceai_max is None:
+                matched_data["sbp2SplicingCheck"] = "spliceai_unavailable"
+                statement = (
+                    f"Synonymous variant with low conservation scores in {gene or 'unknown gene'} "
+                    "(SpliceAI unavailable; splicing impact not assessed)."
+                )
+            elif spliceai_max <= SBP2_SPLICEAI_THRESHOLD:
+                matched_data["sbp2SplicingCheck"] = "no_predicted_impact"
+                statement = (
+                    f"Synonymous variant with low conservation scores and no predicted splicing impact "
+                    f"in {gene or 'unknown gene'} (SpliceAI max delta score {spliceai_max:.2f})."
+                )
+            else:
+                matched_data["sbp2SplicingCheck"] = "predicted_impact"
+                statement = None
+            if statement is not None:
+                return EvidenceResult(
+                    score=SBP2_SCORE,
+                    evidenceCode="SBP2",
+                    evidenceStatement=statement,
+                    status="applied",
+                    source="predictive",
+                    matchedData=matched_data,
+                    dataAbsentReason=None,
+                )
 
     if consequence == "missense_variant":
         if not gene or not one_letter_residue:
@@ -341,41 +373,34 @@ def _evaluate_os1(
     one_letter_change: str,
     three_letter_change: str | None,
     matched_data: dict,
+    caid: str | None = None,
 ) -> EvidenceResult | None:
+    """OS1 if ClinVar or a CIViC oncogenicity assertion establishes the same amino-acid change."""
     queries = _build_os1_queries(gene, one_letter_change, three_letter_change)
     matched_data["os1Queries"] = queries
     matched_data["attemptedQueries"].extend(queries)
 
+    clinvar_match = None
     try:
         clinvar_ids, successful_query = _search_first_matching_query(queries)
         matched_data["os1SuccessfulQuery"] = successful_query
         matched_data["os1CandidateVariationIds"] = clinvar_ids
-        if not clinvar_ids:
-            return None
-        summaries = fetch_clinvar_summaries(clinvar_ids)
+        if clinvar_ids:
+            clinvar_match = _find_os1_match(fetch_clinvar_summaries(clinvar_ids), one_letter_change)
     except ClinVarLookupError:
         matched_data["os1LookupFailed"] = True
+
+    civic_matches = find_os1_assertions(gene, one_letter_change, caid)
+    if clinvar_match is None and not civic_matches:
         return None
 
-    match = _find_os1_match(summaries, one_letter_change)
-    if match is None:
-        return None
-
-    matched_data.update(
-        {
-            "matchedVariationId": match["uid"],
-            "matchedProteinAliases": match["proteinAliases"],
-            "matchedOncogenicityClassification": match["oncogenicityClassification"],
-            "matchedTitle": match["title"],
-            "matchedRule": "OS1",
-        }
-    )
+    _record_established_by(matched_data, "OS1", clinvar_match, civic_matches)
+    if civic_matches:
+        matched_data.pop("os1LookupFailed", None)
     return EvidenceResult(
         score=OS1_SCORE,
         evidenceCode="OS1",
-        evidenceStatement=(
-            "Same amino acid change as a previously established somatic oncogenic ClinVar variant."
-        ),
+        evidenceStatement=_build_established_statement("OS1", clinvar_match, civic_matches),
         status="applied",
         source="predictive",
         matchedData=matched_data,
@@ -390,45 +415,96 @@ def _evaluate_om4(
     three_letter_residue: str | None,
     matched_data: dict,
 ) -> EvidenceResult | None:
+    """OM4 if ClinVar or a CIViC assertion establishes a different missense change at the residue."""
     queries = _build_om4_queries(gene, one_letter_residue, three_letter_residue)
     matched_data["om4Queries"] = queries
     matched_data["attemptedQueries"].extend(queries)
 
+    clinvar_match = None
     try:
         clinvar_ids, successful_query = _search_first_matching_query(queries)
         matched_data["om4SuccessfulQuery"] = successful_query
         matched_data["om4CandidateVariationIds"] = clinvar_ids
-        if not clinvar_ids:
-            return None
-        summaries = fetch_clinvar_summaries(clinvar_ids)
+        if clinvar_ids:
+            clinvar_match = _find_om4_match(fetch_clinvar_summaries(clinvar_ids), one_letter_change)
     except ClinVarLookupError:
         matched_data["om4LookupFailed"] = True
+
+    civic_matches = find_om4_assertions(gene, one_letter_change)
+    if clinvar_match is None and not civic_matches:
         return None
 
-    match = _find_om4_match(summaries, one_letter_change)
-    if match is None:
-        return None
-
-    matched_data.update(
-        {
-            "matchedVariationId": match["uid"],
-            "matchedProteinAliases": match["proteinAliases"],
-            "matchedOncogenicityClassification": match["oncogenicityClassification"],
-            "matchedTitle": match["title"],
-            "matchedRule": "OM4",
-        }
-    )
+    _record_established_by(matched_data, "OM4", clinvar_match, civic_matches)
+    if civic_matches:
+        matched_data.pop("om4LookupFailed", None)
     return EvidenceResult(
         score=OM4_SCORE,
         evidenceCode="OM4",
-        evidenceStatement=(
-            "Missense variant at an amino acid residue where a different "
-            "somatic oncogenic missense variant is established in ClinVar."
-        ),
+        evidenceStatement=_build_established_statement("OM4", clinvar_match, civic_matches),
         status="applied",
         source="predictive",
         matchedData=matched_data,
         dataAbsentReason=None,
+    )
+
+
+def _record_established_by(
+    matched_data: dict,
+    rule: str,
+    clinvar_match: dict | None,
+    civic_matches: list[dict[str, str]],
+) -> None:
+    established_by = []
+    if clinvar_match is not None:
+        established_by.append("ClinVar")
+        matched_data.update(
+            {
+                "matchedVariationId": clinvar_match["uid"],
+                "matchedProteinAliases": clinvar_match["proteinAliases"],
+                "matchedProteinChange": clinvar_match["proteinChange"],
+                "matchedOncogenicityClassification": clinvar_match["oncogenicityClassification"],
+                "matchedTitle": clinvar_match["title"],
+            }
+        )
+    if civic_matches:
+        established_by.append("CIViC")
+        matched_data["civicAssertions"] = civic_matches
+    matched_data["establishedBy"] = established_by
+    matched_data["matchedRule"] = rule
+
+
+def _build_established_statement(
+    rule: str,
+    clinvar_match: dict | None,
+    civic_matches: list[dict[str, str]],
+) -> str:
+    """Evidence statement naming the source(s); ClinVar-only wording is unchanged from v1."""
+    civic_text = "; ".join(f"{item['assertionId']}, {item['status']}" for item in civic_matches)
+    if rule == "OS1":
+        if not civic_matches:
+            return "Same amino acid change as a previously established somatic oncogenic ClinVar variant."
+        if clinvar_match is None:
+            return (
+                "Same amino acid change as a variant established as oncogenic by a CIViC "
+                f"oncogenicity assertion ({civic_text})."
+            )
+        return (
+            "Same amino acid change as a previously established somatic oncogenic ClinVar variant, "
+            f"also established as oncogenic by a CIViC oncogenicity assertion ({civic_text})."
+        )
+    if not civic_matches:
+        return (
+            "Missense variant at an amino acid residue where a different "
+            "somatic oncogenic missense variant is established in ClinVar."
+        )
+    if clinvar_match is None:
+        return (
+            "Missense variant at an amino acid residue where a different missense variant is established "
+            f"as oncogenic by a CIViC oncogenicity assertion ({civic_text})."
+        )
+    return (
+        "Missense variant at an amino acid residue where a different missense variant is established "
+        f"as oncogenic in ClinVar and by a CIViC oncogenicity assertion ({civic_text})."
     )
 
 
@@ -537,20 +613,46 @@ def _extract_three_letter_residue_token(hgvs_3letter: str | None) -> str | None:
     return f"{match.group(1)}{match.group(2)}"
 
 
+TITLE_PROTEIN_CHANGE_RE = re.compile(r"\(p\.([^()]+)\)\s*$")
+THREE_LETTER_AMINO_ACID_RE = re.compile(r"[A-Z][a-z]{2}")
+
+
+def _title_protein_change(title: object) -> str | None:
+    """One-letter protein change from a ClinVar title, e.g. "...(p.Glu339Ter)" -> "E339*", "(p.Glu110del)" -> "E110del".
+
+    ClinVar titles name the record's preferred transcript (normally MANE Select),
+    so this is comparable with our MANE protein change. The ``protein_change``
+    field is not used for matching: it lists aliases from every isoform, so a
+    residue number there can refer to a different position on another isoform.
+    """
+    if not isinstance(title, str):
+        return None
+    match = TITLE_PROTEIN_CHANGE_RE.search(title)
+    if not match:
+        return None
+    change = match.group(1)
+    unknown = [code for code in THREE_LETTER_AMINO_ACID_RE.findall(change) if code not in AMINO_ACID_THREE_TO_ONE]
+    if unknown:
+        return None
+    return THREE_LETTER_AMINO_ACID_RE.sub(lambda m: AMINO_ACID_THREE_TO_ONE[m.group(0)], change)
+
+
 def _find_os1_match(summaries: dict[str, dict], query_change: str) -> dict | None:
+    """Same amino-acid change, compared on the ClinVar record's own (title) protein change."""
     for uid, summary in summaries.items():
         oncogenicity = _extract_oncogenicity_description(summary)
         if not _is_supported_somatic_oncogenicity(oncogenicity):
             continue
 
-        protein_aliases = _extract_protein_aliases(summary.get("protein_change"))
-        if query_change not in protein_aliases:
+        title_change = _title_protein_change(summary.get("title"))
+        if title_change != query_change:
             continue
 
         return {
             "uid": uid,
             "oncogenicityClassification": oncogenicity,
-            "proteinAliases": protein_aliases,
+            "proteinAliases": _extract_protein_aliases(summary.get("protein_change")),
+            "proteinChange": title_change,
             "title": summary.get("title"),
         }
 
@@ -558,6 +660,7 @@ def _find_os1_match(summaries: dict[str, dict], query_change: str) -> dict | Non
 
 
 def _find_om4_match(summaries: dict[str, dict], query_change: str | None) -> dict | None:
+    """A different missense change at the same residue (Horak OM4), on the record's title protein change."""
     query_substitution = _parse_one_letter_substitution(query_change)
     if query_substitution is None:
         return None
@@ -567,22 +670,22 @@ def _find_om4_match(summaries: dict[str, dict], query_change: str | None) -> dic
         if not _is_supported_somatic_oncogenicity(oncogenicity):
             continue
 
-        protein_aliases = _extract_protein_aliases(summary.get("protein_change"))
-        for alias in protein_aliases:
-            candidate_substitution = _parse_one_letter_substitution(alias)
-            if candidate_substitution is None:
-                continue
-            if (
-                candidate_substitution["ref"] == query_substitution["ref"]
-                and candidate_substitution["position"] == query_substitution["position"]
-                and candidate_substitution["alt"] != query_substitution["alt"]
-            ):
-                return {
-                    "uid": uid,
-                    "oncogenicityClassification": oncogenicity,
-                    "proteinAliases": protein_aliases,
-                    "title": summary.get("title"),
-                }
+        title_change = _title_protein_change(summary.get("title"))
+        candidate_substitution = _parse_one_letter_substitution(title_change)
+        if candidate_substitution is None or candidate_substitution["alt"] in {"*", "="}:
+            continue
+        if (
+            candidate_substitution["ref"] == query_substitution["ref"]
+            and candidate_substitution["position"] == query_substitution["position"]
+            and candidate_substitution["alt"] != query_substitution["alt"]
+        ):
+            return {
+                "uid": uid,
+                "oncogenicityClassification": oncogenicity,
+                "proteinAliases": _extract_protein_aliases(summary.get("protein_change")),
+                "proteinChange": title_change,
+                "title": summary.get("title"),
+            }
 
     return None
 

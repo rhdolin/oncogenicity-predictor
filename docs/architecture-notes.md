@@ -33,36 +33,35 @@
 - `representative_transcript_hgvs` is currently populated from the best available NCBI RefSeq transcript in this order: `mane_select_b38`, then `canonical_b37`, then the first `NM_` transcript returned by ClinGen.
 - `mane_select_b38` is populated from ClinGen when available; if ClinGen does not provide MANE Select, the annotation step can backfill it from VEP `hgvsc` on the MANE-marked RefSeq transcript row and mark `mane_select_b38_source` as `vep`.
 - Coordinate normalization currently emits `chrM` for mitochondrial variants, and uses `23` for X plus `24` for Y in `chrom_num`.
-- The VEP query strategy for v1 is intentionally narrow: try `genomic_hgvs.GRCh38` first, then `transcript_hgvs.mane_select_b38`, and stop there.
+- The VEP query strategy is intentionally narrow: try `genomic_hgvs.GRCh38` first, then `transcript_hgvs.mane_select_b38`, and stop there (each form retried on transient failures).
 
 ## Current AnnotatedVariant Slice
 
 - `normalizedVariant` embeds the current internal normalization model without renaming its fields.
 - `annotationStatus` is currently `complete` or `failed`.
-- `annotationError` is present when VEP annotation fails and currently captures the source, message, and attempted query forms.
+- `annotationError` is present when VEP annotation fails and captures the source, message, attempted query forms, and `failures`: per query form, the cause (`HTTP <status>` with VEP's error text where given, timeout, or network error), `httpStatus`, and number of `attempts`.
+- Each VEP query form is retried on timeouts, network errors, 429, and 5xx, honoring `Retry-After` and otherwise backing off linearly. Other statuses (e.g. 400 for an HGVS form VEP cannot parse) move on to the next query form without retrying. Settings: `VEP_MAX_RETRIES` (default 3), `VEP_RETRY_DELAY_SECONDS` (default 1.0), and optional pacing via `VEP_MIN_REQUEST_INTERVAL_SECONDS` (default 0, off), mirroring the `NCBI_*` settings used for ClinVar.
 - `basicAnnotation.mostSevereConsequence` comes from VEP `most_severe_consequence`.
 - `basicAnnotation.transcriptConsequences` keeps only RefSeq transcript rows whose `transcript_id` starts with `NM_`.
 - Each retained transcript consequence currently includes `transcriptRefSeq`, `consequenceTerms`, `proteinStart`, `proteinEnd`, `aminoAcids`, `proteinHgvs`, `proteinEventType`, `rawProteinHgvs`, and `isManeSelect`.
 - `basicAnnotation.population` collapses co-located allele frequencies into `maxSubpopulationAf`, `maxSubpopulationLabel`, `maxOverallAf`, and `maxOverallLabel`.
-- `computationalAnnotation` is intentionally lean in v1 and currently includes `cadd`, `phyloP100wayVertebrate`, and `fathmmXfCoding`.
+- `computationalAnnotation` is intentionally lean and currently includes `cadd` (from the VEP CADD plugin only, `CADD=1`, with its `source`; never from dbNSFP's same-named fields), `phyloP100wayVertebrate`, `fathmmXfCoding`, and `spliceAi` (SpliceAI delta scores from VEP's `SpliceAI=1` option, taken from the MANE Select row first).
 - On annotation failure, the API still returns `AnnotatedVariant` with `normalizedVariant` populated, `annotationStatus="failed"`, `annotationError` populated, and both annotation sections set to `null`.
 
 ## Evidence Pipelines
 
 - Population data: Ensembl VEP co-located variant frequencies from gnomAD exomes (`gnomade*`) and gnomAD genomes (`gnomadg*`)
-- Functional data: retained local ClinMAVE per-gene CSV exports
+- Functional data: retained local ClinMAVE per-gene CSV exports, stored gzip-compressed
 - OM1 domain data: curated local ClinGen-derived MANE-anchored CSV intervals
-- Predictive data: VEP and ClinVar
-- Cancer hotspots
-- Computational evidence: broad `OP1` support from high `CADD`, plus missense-only `SBP1` benign concordance with `FATHMM-XF`
+- Predictive data: VEP, ClinVar (live E-utilities), and a local CIViC oncogenicity assertion snapshot
+- Cancer hotspots: the Cancer Hotspots workbook, a cBioPortal supplement (higher count wins, `OM3`/`OS3` only), and a TERT promoter non-coding table
+- Computational evidence: broad `OP1` support from high `CADD` or a SpliceAI-predicted splicing effect, plus missense-only `SBP1` benign concordance with `FATHMM-XF`
 
-Functional evidence currently uses exact MANE transcript HGVS matching against ClinMAVE `Identifier` values after local normalization of the ClinMAVE identifier string. A lazy in-memory per-gene cache is used so the service reads one ClinMAVE CSV on first use rather than preloading the full retained panel at startup.
+Functional evidence uses exact MANE transcript HGVS matching against ClinMAVE `Identifier` values after local normalization of the ClinMAVE identifier string, with a protein-level fallback for missense variants (same amino-acid change on the same transcript accession). A lazy in-memory per-gene cache is used so the service reads one compressed ClinMAVE CSV on first use rather than preloading the full retained panel at startup.
 
-The current retained ClinMAVE panel is:
+The retained ClinMAVE gene panel is every ClinMAVE gene with an OncoKB Cancer Gene List role (`ONCOGENE`, `TSG`, or `ONCOGENE_AND_TSG`): currently 202 genes. `data/clinmave/download-manifest.csv` lists the panel genes with per-gene snapshot dates and checksums, and `data/clinmave/SOURCE.md` records the panel rule and provenance. Both are generated by the ClinMAVE downloader.
 
-`AKT1`, `ALK`, `ARID1A`, `ATM`, `BAP1`, `BRAF`, `BRCA1`, `BRCA2`, `CDK4`, `CDK6`, `CHEK2`, `EGFR`, `ERBB2`, `GATA3`, `HRAS`, `JAK2`, `KRAS`, `MET`, `MYC`, `NF1`, `NRAS`, `PIK3CA`, `PTEN`, `SMAD4`, `TP53`, and `VHL`.
-
-`data/clinmave/genes.txt` is the source-of-truth manifest for that retained local panel.
+Curated data sources keep a manifest next to their data (`<file>.manifest.json`, or `download-manifest.csv` plus `SOURCE.md` for ClinMAVE) with source URL, snapshot date, source version where available, and checksum. The download and build utilities live in `app/services/utilities/` and only rewrite data whose content changed, so a refresh with no new data leaves the repository unchanged. The README lists them. `app/services/utilities/refresh_data.py` runs all automatically downloadable sources and summarizes what changed, with before/after sizes. Each downloader validates new data before writing it (`check_required_columns` and `check_row_count` in `data_manifest.py`: expected columns present, not empty, at most 20% fewer rows than the previous snapshot); on failure the previous data is kept and the source is reported as failed; the monthly workflow `.github/workflows/data-refresh.yml` runs it and opens a pull request for review when data changed. At runtime, `app/services/data_snapshots.py` reads the manifests of the sources used for scoring; `GET /health` reports them, and each evidence lane that consults curated data records them in `matchedData.dataSnapshots`.
 
 Prediction and evidence-summary endpoints now also accept an optional `tumorType` input for context-dependent evidence logic. Current concrete uses are `GATA3`, which can resolve to oncogene or tumor suppressor gene behavior depending on tumor type, and `OP2`, which uses a small curated rules table in `data/op2_rules.csv` with optional MANE protein HGVS matching.
 
@@ -137,10 +136,11 @@ Notes:
 
 - `GET /annotateVariant` currently returns `AnnotatedVariant`.
 - `GET /annotateVariant` is the explicit annotation-oriented single-variant endpoint.
-- `GET /summarizeEvidence` currently returns `OncogenicityPredictionSummary`.
-- Prediction endpoints currently return a single FHIR Observation-style object with `issued`, a custom extension carrying the submitted variant string exactly as provided (HGVS or SPDI), an overall score, a final classification, and only the score-contributing evidence components.
+- `GET /summarizeEvidence` currently returns `OncogenicityPredictionSummary`, which also echoes `algorithmVersion`, the supplied `tumorType` (or `null`), and `annotationError` (or `null`).
+- The algorithm version is defined once in `app/version.py` (`ALGORITHM_VERSION`) and used by the FastAPI/OpenAPI version, FHIR `Observation.method` (`coding[0].version` and `text`), the summary's `algorithmVersion`, and the `/` and `/health` responses. Development builds carry a `-dev` suffix.
+- Prediction endpoints currently return a single FHIR Observation-style object with `issued`, a custom extension carrying the submitted variant string exactly as provided (HGVS or SPDI), a `tumor-type` extension when `tumorType` was supplied, a versioned `method`, an overall score, a final classification, and only the score-contributing evidence components.
 - Batch prediction requests return a FHIR bundle with a list of FHIR observations, one per variant.
 - Prediction success/failure is currently expressed through the internal summary surface rather than by embedding the internal annotation result into the clinician-facing FHIR output.
 - FHIR rendering currently lives in `app/services/fhir/observation_builder.py` and is intentionally lightweight rather than profile-complete.
 
-Deferred caveats worth future implementation are currently documented in the evidence-and-scoring spec rather than automated. More broadly, v1 intentionally leaves many disease-specific, gene-specific, and expert-panel-specific caveats unimplemented in favor of a smaller reproducible automated core. The highest-value deferred items remain `OVS1` splice and 3' end nuance, splicing-aware suppression of protein-level criteria, hotspot caution for truncating-driven hotspots, functional evidence downgrading, hereditary predisposition population-threshold overrides, and other expert-panel exception logic.
+Deferred caveats worth future implementation are currently documented in the evidence-and-scoring spec rather than automated. More broadly, the algorithm intentionally leaves many disease-specific, gene-specific, and expert-panel-specific caveats unimplemented in favor of a smaller reproducible automated core. The highest-value deferred items remain `OVS1` splice and 3' end nuance, splicing-aware suppression of protein-level criteria, hotspot caution for truncating-driven hotspots, functional evidence downgrading, hereditary predisposition population-threshold overrides, and other expert-panel exception logic.

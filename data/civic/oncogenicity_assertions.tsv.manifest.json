@@ -1,0 +1,26 @@
+{
+  "source": "CIViC oncogenicity assertions (GraphQL API)",
+  "sourceUrl": "https://civicdb.org/api/graphql",
+  "snapshotDate": "2026-12-04",
+  "license": "CC0",
+  "statuses": [
+    "ACCEPTED",
+    "SUBMITTED"
+  ],
+  "assertions": 123,
+  "rows": 123,
+  "assertionsByStatusAndSignificance": {
+    "ACCEPTED/BENIGN": 7,
+    "ACCEPTED/LIKELY_BENIGN": 8,
+    "ACCEPTED/LIKELY_ONCOGENIC": 14,
+    "ACCEPTED/ONCOGENIC": 21,
+    "ACCEPTED/UNCERTAIN_SIGNIFICANCE": 9,
+    "SUBMITTED/BENIGN": 8,
+    "SUBMITTED/LIKELY_BENIGN": 5,
+    "SUBMITTED/LIKELY_ONCOGENIC": 13,
+    "SUBMITTED/ONCOGENIC": 23,
+    "SUBMITTED/UNCERTAIN_SIGNIFICANCE": 15
+  },
+  "sha256": "6850d04f25e24da2927fb87a91a7832c7d4ed12876fbceceef86eeb4037b1087",
+  "notes": "All Accepted and Submitted oncogenicity-type assertions. The predictive lane indexes only Oncogenic / Likely Oncogenic single-variant GeneVariant assertions for OS1/OM4. Design: docs/v2-design.md section 5.8."
+}

@@ -6,23 +6,37 @@ asynchronous task API behind the Download page. This module reproduces that
 browser workflow so the repository can refresh its ClinMAVE cache without
 manual clicking.
 
-What it downloads:
+Panel rule (docs/v2-design.md section 5.2): every ClinMAVE gene that has an
+OncoKB Cancer Gene List role (``ONCOGENE``, ``TSG``, or ``ONCOGENE_AND_TSG``).
+With no ``--gene`` / ``--genes-file`` arguments the downloader applies this
+rule, using ``data/OncoKB_CancerGeneList.tsv``.
 
-- A gene list resolved from the ClinMAVE gene autocomplete endpoint.
-- One per-gene CSV export for each requested gene, named ``variants.<GENE>.csv``.
-- A manifest recording byte counts and success or error status for each gene.
+What it writes to ``data/clinmave/``:
 
-The current per-gene download flow is:
+- ``variants.<GENE>.csv.gz``: one gzip-compressed per-gene export per panel gene.
+  Compression is deterministic, and a file is only rewritten when its content
+  changed, so a refresh with no new data leaves the directory unchanged.
+- ``download-manifest.csv``: one row per gene with compressed size, SHA-256 of the
+  uncompressed CSV, the date that content was first downloaded (snapshot date),
+  and status.
+- ``SOURCE.md``: provenance for the panel (rule, OncoKB version used, gene count,
+  snapshot dates). Regenerated on every full-panel run.
 
-1. Query ``/clinmave/api/select/genes`` to resolve valid gene symbols.
+On a full-panel run, files for genes that are no longer in the panel are removed.
+
+The per-gene download flow is:
+
+1. Query ``/clinmave/api/select/genes`` for the genes ClinMAVE covers. Requested
+   genes that ClinMAVE does not cover are reported and skipped (an export for
+   them would never complete).
 2. Start an export job via ``/clinmave/api/download?geneName=<GENE>``.
 3. Poll ``/clinmave/api/download/progress`` until the task reaches 100%.
 4. Fetch the generated CSV from ``/clinmave/api/download/file``.
 
 This module intentionally uses only the Python standard library so it remains
-usable in minimal environments and so a future refresh is not blocked on extra
-package installation. If ClinMAVE changes or disappears, this file preserves the
-last known working integration path and makes that breakage explicit.
+usable in minimal environments. If ClinMAVE changes or disappears, this file
+preserves the last known working integration path and makes that breakage
+explicit.
 
 Usage examples:
 
@@ -35,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gzip
 import json
 import ssl
 import sys
@@ -45,18 +60,44 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+from app.services.utilities.data_manifest import (
+    DataValidationError,
+    check_required_columns,
+    check_row_count,
+    count_csv_rows,
+    csv_reader,
+    gzip_bytes,
+    read_manifest,
+    manifest_path_for,
+    sha256_bytes,
+    today_iso,
+    write_bytes_if_changed,
+)
+from app.services.utilities.oncokb_gene_list import (
+    DEFAULT_GENE_LIST_PATH as DEFAULT_ONCOKB_PATH,
+    read_role_genes,
+)
+
 
 CLINMAVE_BASE_URL = "https://ngdc.cncb.ac.cn/clinmave"
 CLINMAVE_API_BASE_URL = f"{CLINMAVE_BASE_URL}/api"
 DEFAULT_TIMEOUT_SECONDS = 120
 GENE_POLL_INTERVAL_SECONDS = 1.0
 
-SUMMARY_FILES: dict[str, str] = {}
-
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUTPUT_DIR = REPO_ROOT / "data" / "clinmave"
-DEFAULT_GENES_FILE = DEFAULT_OUTPUT_DIR / "genes.txt"
-DEFAULT_MANIFEST_FILE = DEFAULT_OUTPUT_DIR / "download-manifest.csv"
+MANIFEST_FILENAME = "download-manifest.csv"
+SOURCE_FILENAME = "SOURCE.md"
+MANIFEST_FIELDS = ["gene", "filename", "bytes", "sha256", "snapshotDate", "status"]
+
+STATUS_OK = "ok"
+# Columns the functional lane reads (the identifier is the first column).
+REQUIRED_COLUMNS = ("Identifier", "Gene name", "Functional classification", "Dataset ID")
+STATUS_NOT_IN_CLINMAVE = "not_in_clinmave"
+
+
+def gene_filename(gene: str) -> str:
+    return f"variants.{gene}.csv.gz"
 
 
 @dataclass(slots=True)
@@ -65,6 +106,9 @@ class DownloadResult:
     filename: str
     bytes_written: int
     status: str
+    sha256: str = ""
+    snapshot_date: str = ""
+    changed: bool = False
 
 
 class ClinMaveClient:
@@ -91,20 +135,21 @@ class ClinMaveClient:
     def get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
         return json.loads(self.get_text(url, params))
 
-    def download_file(self, url: str, destination: Path) -> int:
-        destination.write_bytes(self._request(url))
-        return destination.stat().st_size
-
-    def fetch_gene_options(self, gene_name: str = "") -> list[dict[str, Any]]:
-        payload = self.get_json(
-            f"{CLINMAVE_API_BASE_URL}/select/genes",
-            {"geneName": gene_name},
-        )
-        if isinstance(payload, list):
-            return payload
+    def fetch_clinmave_genes(self) -> set[str]:
+        """All gene symbols ClinMAVE covers (the gene autocomplete with an empty query)."""
+        payload = self.get_json(f"{CLINMAVE_API_BASE_URL}/select/genes", {"geneName": ""})
         if isinstance(payload, dict) and isinstance(payload.get("data"), list):
-            return payload["data"]
-        raise ValueError("Unexpected ClinMAVE gene list response shape")
+            payload = payload["data"]
+        if not isinstance(payload, list):
+            raise ValueError("Unexpected ClinMAVE gene list response shape")
+        genes: set[str] = set()
+        for option in payload:
+            value = option.get("value") if isinstance(option, dict) else option
+            if isinstance(value, str) and value.strip():
+                genes.add(value.strip().upper())
+        if not genes:
+            raise ValueError("ClinMAVE returned an empty gene list")
+        return genes
 
     def start_gene_download(self, gene_name: str) -> str:
         task_id = self.get_text(
@@ -129,21 +174,18 @@ class ClinMaveClient:
             time.sleep(GENE_POLL_INTERVAL_SECONDS)
         raise TimeoutError(f"Timed out waiting for ClinMAVE task {task_id}")
 
-    def fetch_gene_csv(self, gene_name: str, destination: Path) -> int:
+    def fetch_gene_csv(self, gene_name: str) -> bytes:
         task_id = self.start_gene_download(gene_name)
         self.wait_for_download(task_id)
-        destination.write_bytes(
-            self._request(
-                f"{CLINMAVE_API_BASE_URL}/download/file",
-                {"taskId": task_id},
-            )
-        )
-        return destination.stat().st_size
+        data = self._request(f"{CLINMAVE_API_BASE_URL}/download/file", {"taskId": task_id})
+        if not data.strip():
+            raise ValueError(f"Empty ClinMAVE export for {gene_name}")
+        return data
 
 
 def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Download ClinMAVE summary files and per-gene variant CSVs.",
+        description="Download ClinMAVE per-gene variant exports (default: the OncoKB-role panel).",
     )
     parser.add_argument(
         "--out-dir",
@@ -156,23 +198,24 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
         action="append",
         dest="genes",
         default=[],
-        help="Gene symbol to download. Repeat to download multiple genes.",
+        help="Gene symbol to download. Repeat to download multiple genes. Overrides the panel rule.",
     )
     parser.add_argument(
         "--genes-file",
         type=Path,
         default=None,
-        help="Optional file with one gene symbol per line.",
+        help="Optional file with one gene symbol per line. Overrides the panel rule.",
+    )
+    parser.add_argument(
+        "--oncokb-file",
+        type=Path,
+        default=DEFAULT_ONCOKB_PATH,
+        help=f"OncoKB Cancer Gene List used for the panel rule. Defaults to {DEFAULT_ONCOKB_PATH}.",
     )
     parser.add_argument(
         "--skip-existing",
         action="store_true",
-        help="Skip files that already exist in the output directory.",
-    )
-    parser.add_argument(
-        "--summary-only",
-        action="store_true",
-        help="Deprecated no-op retained for CLI compatibility.",
+        help="Skip genes whose file already exists in the output directory.",
     )
     parser.add_argument(
         "--retries",
@@ -189,40 +232,28 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(list(argv) if argv is not None else None)
 
 
-def ensure_output_dir(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-
-
-def load_gene_list(client: ClinMaveClient, args: argparse.Namespace) -> list[str]:
-    genes = [gene.strip() for gene in args.genes if gene and gene.strip()]
-    if args.genes_file:
-        genes.extend(read_gene_file(args.genes_file))
-    if not genes:
-        genes = [option["value"] for option in client.fetch_gene_options("") if option.get("value")]
-    unique_genes = sorted(set(genes))
-    return unique_genes
-
-
 def read_gene_file(path: Path) -> list[str]:
     return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def write_gene_file(path: Path, genes: list[str]) -> None:
-    path.write_text("\n".join(genes) + "\n", encoding="utf-8")
+def requested_genes(args: argparse.Namespace) -> list[str]:
+    genes = [gene.strip().upper() for gene in args.genes if gene and gene.strip()]
+    if args.genes_file:
+        genes.extend(gene.upper() for gene in read_gene_file(args.genes_file))
+    return sorted(set(genes))
 
 
-def download_summary_files(
-    client: ClinMaveClient,
-    output_dir: Path,
-    skip_existing: bool,
-) -> None:
-    for filename, url in SUMMARY_FILES.items():
-        destination = output_dir / filename
-        if skip_existing and destination.exists():
-            print(f"skip summary {filename}")
-            continue
-        bytes_written = client.download_file(url, destination)
-        print(f"downloaded summary {filename} ({bytes_written} bytes)")
+def panel_genes(clinmave_genes: set[str], oncokb_path: Path) -> list[str]:
+    """Panel rule: ClinMAVE genes with an OncoKB oncogene / TSG / both role."""
+    role_genes = {gene.symbol.upper() for gene in read_role_genes(oncokb_path)}
+    return sorted(clinmave_genes & role_genes)
+
+
+def read_manifest_rows(path: Path) -> dict[str, dict[str, str]]:
+    if not path.exists():
+        return {}
+    with path.open(newline="", encoding="utf-8") as handle:
+        return {row["gene"]: row for row in csv.DictReader(handle) if row.get("gene")}
 
 
 def download_gene_with_retries(
@@ -231,79 +262,197 @@ def download_gene_with_retries(
     output_dir: Path,
     skip_existing: bool,
     retries: int,
+    previous: dict[str, str] | None,
+    snapshot_date: str,
 ) -> DownloadResult:
-    filename = f"variants.{gene}.csv"
+    filename = gene_filename(gene)
     destination = output_dir / filename
     if skip_existing and destination.exists():
-        return DownloadResult(gene=gene, filename=filename, bytes_written=destination.stat().st_size, status="ok")
+        return _result_from_existing(gene, destination, previous, snapshot_date)
 
     attempts = retries + 1
     last_error: Exception | None = None
     for attempt in range(1, attempts + 1):
         try:
-            bytes_written = client.fetch_gene_csv(gene, destination)
-            return DownloadResult(gene=gene, filename=filename, bytes_written=bytes_written, status="ok")
+            data = client.fetch_gene_csv(gene)
+            break
         except Exception as exc:  # pragma: no cover - network variability
             last_error = exc
             print(f"attempt {attempt}/{attempts} failed for {gene}: {exc}", file=sys.stderr)
-            if destination.exists() and destination.stat().st_size == 0:
-                destination.unlink()
             if attempt < attempts:
                 time.sleep(GENE_POLL_INTERVAL_SECONDS)
+    else:
+        return DownloadResult(gene=gene, filename=filename, bytes_written=0, status=f"error:{last_error}")
+
+    try:
+        validate_gene_export(gene, data, destination)
+    except DataValidationError as exc:
+        print(f"{gene}: {exc}; keeping the previous file", file=sys.stderr)
+        return DownloadResult(gene=gene, filename=filename, bytes_written=0, status=f"error:validation: {exc}")
+
+    checksum = sha256_bytes(data)
+    changed = write_bytes_if_changed(destination, gzip_bytes(data))
+    keep_date = (
+        not changed
+        and previous is not None
+        and previous.get("sha256") == checksum
+        and previous.get("snapshotDate")
+    )
     return DownloadResult(
         gene=gene,
         filename=filename,
-        bytes_written=0,
-        status=f"error:{last_error}",
+        bytes_written=destination.stat().st_size,
+        status=STATUS_OK,
+        sha256=checksum,
+        snapshot_date=previous["snapshotDate"] if keep_date and previous else snapshot_date,
+        changed=changed,
+    )
+
+
+def validate_gene_export(gene: str, data: bytes, previous_path: Path) -> None:
+    """Sanity gate: expected columns, and no sharp drop in rows versus the previous file for this gene."""
+    rows = csv_reader(data)
+    header = next(rows, [])
+    check_required_columns(header, REQUIRED_COLUMNS, f"ClinMAVE {gene}")
+    row_count = sum(1 for row in rows if row)
+    check_row_count(row_count, count_csv_rows(previous_path), f"ClinMAVE {gene}")
+
+
+def _result_from_existing(
+    gene: str, destination: Path, previous: dict[str, str] | None, snapshot_date: str
+) -> DownloadResult:
+    checksum = sha256_bytes(gzip.decompress(destination.read_bytes()))
+    same = previous is not None and previous.get("sha256") == checksum
+    return DownloadResult(
+        gene=gene,
+        filename=destination.name,
+        bytes_written=destination.stat().st_size,
+        status=STATUS_OK,
+        sha256=checksum,
+        snapshot_date=(previous or {}).get("snapshotDate", "") if same else snapshot_date,
     )
 
 
 def write_manifest(path: Path, results: list[DownloadResult]) -> None:
     with path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=["gene", "filename", "bytes", "status"])
+        writer = csv.DictWriter(handle, fieldnames=MANIFEST_FIELDS, lineterminator="\n")
         writer.writeheader()
-        for result in results:
+        for result in sorted(results, key=lambda item: item.gene):
             writer.writerow(
                 {
                     "gene": result.gene,
                     "filename": result.filename,
                     "bytes": result.bytes_written,
+                    "sha256": result.sha256,
+                    "snapshotDate": result.snapshot_date,
                     "status": result.status,
                 }
             )
 
 
+def write_source_file(path: Path, results: list[DownloadResult], oncokb_path: Path) -> None:
+    ok = [result for result in results if result.status == STATUS_OK]
+    dates = sorted({result.snapshot_date for result in ok if result.snapshot_date})
+    oncokb_manifest = read_manifest(manifest_path_for(oncokb_path)) or {}
+    oncokb_version = oncokb_manifest.get("sourceVersion", "unknown")
+    oncokb_date = oncokb_manifest.get("snapshotDate", "unknown")
+    date_text = dates[0] if len(dates) == 1 else (f"{dates[0]} to {dates[-1]}" if dates else "unknown")
+    lines = [
+        "# ClinMAVE data (functional evidence)",
+        "",
+        "Generated by `python -m app.services.utilities.clinmave_downloader`. Do not edit by hand.",
+        "",
+        f"- Source: ClinMAVE ({CLINMAVE_BASE_URL}), per-gene variant exports",
+        "- Panel rule: every ClinMAVE gene with an OncoKB Cancer Gene List role "
+        "(ONCOGENE, TSG, or ONCOGENE_AND_TSG); see docs/v2-design.md section 5.2",
+        f"- OncoKB Cancer Gene List used: {oncokb_path.name}, data version {oncokb_version}, "
+        f"downloaded {oncokb_date}",
+        f"- Genes: {len(ok)}",
+        f"- Snapshot date(s): {date_text} (per gene in `{MANIFEST_FILENAME}`)",
+        "- Files: `variants.<GENE>.csv.gz`, the ClinMAVE CSV export, gzip-compressed without other changes",
+        f"- `{MANIFEST_FILENAME}`: compressed size, SHA-256 of the uncompressed CSV, snapshot date, status",
+        "- ClinMAVE publishes no version numbers or release schedule; snapshot dates are the version record.",
+        "",
+    ]
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def main(argv: Iterable[str] | None = None) -> int:
     args = parse_args(argv)
     output_dir = args.out_dir.resolve()
-    ensure_output_dir(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = output_dir / MANIFEST_FILENAME
+    previous_rows = read_manifest_rows(manifest_path)
+    snapshot_date = today_iso()
 
     client = ClinMaveClient(timeout_seconds=args.timeout_seconds)
-    download_summary_files(client, output_dir, args.skip_existing)
-    if args.summary_only:
-        return 0
+    clinmave_genes = client.fetch_clinmave_genes()
 
-    genes = load_gene_list(client, args)
-    write_gene_file(output_dir / "genes.txt", genes)
+    explicit = requested_genes(args)
+    full_panel = not explicit
+    genes = panel_genes(clinmave_genes, args.oncokb_file) if full_panel else explicit
+    if full_panel:
+        # Checked before downloading or removing anything, so a broken gene list cannot empty the panel.
+        try:
+            check_row_count(len(genes), len(previous_rows) or None, "ClinMAVE panel genes")
+        except DataValidationError as exc:
+            print(f"{exc}; nothing changed", file=sys.stderr)
+            return 1
 
     results: list[DownloadResult] = []
     for gene in genes:
-        result = download_gene_with_retries(
-            client=client,
-            gene=gene,
-            output_dir=output_dir,
-            skip_existing=args.skip_existing,
-            retries=args.retries,
-        )
+        if gene not in clinmave_genes:
+            result = DownloadResult(gene=gene, filename=gene_filename(gene), bytes_written=0, status=STATUS_NOT_IN_CLINMAVE)
+        else:
+            result = download_gene_with_retries(
+                client=client,
+                gene=gene,
+                output_dir=output_dir,
+                skip_existing=args.skip_existing,
+                retries=args.retries,
+                previous=previous_rows.get(gene),
+                snapshot_date=snapshot_date,
+            )
         results.append(result)
-        print(f"{result.gene}: {result.status} ({result.bytes_written} bytes)")
+        print(f"{result.gene}: {result.status} ({result.bytes_written} bytes{', changed' if result.changed else ''})")
 
-    write_manifest(output_dir / "download-manifest.csv", results)
-    error_count = sum(1 for result in results if result.status != "ok")
+    if full_panel:
+        panel = set(genes)
+        for stale in sorted(output_dir.glob("variants.*.csv*")):
+            gene = stale.name.split(".")[1]
+            if gene not in panel or not stale.name.endswith(".csv.gz"):
+                stale.unlink()
+                print(f"removed {stale.name} (not in panel)")
+        manifest_results = results
+    else:
+        # Partial run: keep manifest rows for genes not requested this time.
+        requested = {result.gene for result in results}
+        kept = [
+            DownloadResult(
+                gene=row["gene"],
+                filename=row["filename"],
+                bytes_written=int(row.get("bytes") or 0),
+                status=row.get("status", ""),
+                sha256=row.get("sha256", ""),
+                snapshot_date=row.get("snapshotDate", ""),
+            )
+            for gene, row in previous_rows.items()
+            if gene not in requested
+        ]
+        manifest_results = kept + [result for result in results if result.status != STATUS_NOT_IN_CLINMAVE]
+
+    write_manifest(manifest_path, manifest_results)
+    if full_panel:
+        write_source_file(output_dir / SOURCE_FILENAME, manifest_results, args.oncokb_file)
+
+    missing = [result.gene for result in results if result.status == STATUS_NOT_IN_CLINMAVE]
+    if missing:
+        print(f"not in ClinMAVE (skipped): {', '.join(missing)}", file=sys.stderr)
+    error_count = sum(1 for result in results if result.status.startswith("error"))
     if error_count:
         print(f"completed with {error_count} gene download errors", file=sys.stderr)
         return 1
-    print(f"completed successfully: {len(results)} gene CSVs")
+    print(f"completed: {sum(1 for result in results if result.status == STATUS_OK)} gene files")
     return 0
 
 

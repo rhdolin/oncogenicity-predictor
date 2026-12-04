@@ -71,7 +71,9 @@ def _summarize_variant_or_raise(
         "ClinGen Allele Registry, annotates it through Ensembl VEP, evaluates "
         "the currently implemented evidence pipelines, and returns a single "
         "FHIR Observation-style prediction object with `issued`, a custom "
-        "extension carrying the submitted variant, an overall score, a final "
+        "extension carrying the submitted variant (plus a `tumor-type` extension "
+        "when `tumorType` is supplied), a `method` whose `coding[0].version` gives "
+        "the algorithm version, an overall score, a final "
         "classification when available, and score-contributing evidence components. "
         "If no evidence lanes are evaluable, the Observation is returned with "
         "a top-level data-absent reason instead. Also accepts an optional "
@@ -106,7 +108,8 @@ def predict_single(
         "ClinGen Allele Registry, annotates it through Ensembl VEP, and returns "
         "the internal AnnotatedVariant JSON shape. If annotation fails, the "
         "response still returns NormalizedVariant data plus annotation failure "
-        "metadata."
+        "metadata, including the failure cause for each VEP query form. VEP calls "
+        "are retried on timeouts, network errors, 429, and 5xx responses."
     ),
 )
 def annotate_single(
@@ -133,8 +136,10 @@ def annotate_single(
         "Ensembl VEP, evaluates the currently implemented evidence pipelines, "
         "and returns the raw evidence summary JSON before FHIR Observation mapping. "
         "If no evidence lanes are evaluable, the summary exposes a top-level "
-        "data-absent reason and no final score or classification. "
-        "Also accepts an optional `tumorType` query parameter used by context-dependent evidence rules."
+        "data-absent reason and no final score or classification; if VEP annotation "
+        "failed, `annotationError` gives the cause for each query form. "
+        "Also accepts an optional `tumorType` query parameter used by context-dependent evidence rules; "
+        "the summary echoes it, together with the `algorithmVersion` that produced the result."
     ),
 )
 def summarize_single(
@@ -170,7 +175,8 @@ def summarize_single(
         "the clinician-facing FHIR component list remains compact and may "
         "therefore be empty for those variants, with a top-level data-absent "
         "reason when the overall prediction is unavailable. The request body "
-        "also accepts an optional top-level `tumorType` field applied to each batch entry."
+        "also accepts an optional top-level `tumorType` field applied to each batch entry "
+        "and echoed on each Observation as a `tumor-type` extension."
     ),
 )
 def predict_batch(request: BatchRequest) -> OncogenicityObservationBundle:

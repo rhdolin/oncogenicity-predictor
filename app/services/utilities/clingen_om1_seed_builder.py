@@ -29,6 +29,29 @@ Current `rowStatus` values:
 - `no_clingen_spec_found`: no ClinGen CSPEC record was found for the gene in the
     registry.
 
+Gene scope: by default, every gene with an OncoKB Cancer Gene List role
+(``ONCOGENE``, ``TSG``, or ``ONCOGENE_AND_TSG``), read from
+``data/OncoKB_CancerGeneList.tsv`` (docs/v2-design.md section 5.3).
+
+Extracted ranges: some released specifications state residue ranges in prose
+that the patterns below cannot parse. Those ranges are transcribed once into
+``data/om1_clingen_extracted_ranges.csv``, each row carrying the verbatim ClinGen
+rule text (``rawDescription``) it came from. Every build re-applies that file:
+
+- a row is applied only if the current ClinGen rule text is identical to the
+  stored text and every residue number in the row appears in that text; it then
+  replaces the matching ``missing_boundaries`` row
+- otherwise the gene is flagged (the ClinGen text changed, or the rule was
+  removed), its ``missing_boundaries`` row is kept, and the build exits with
+  status 1 so the change is reviewed
+
+A manifest (``<output>.manifest.json``) records the snapshot date, MANE
+version, row counts, and any flagged genes. The output and manifest are only
+rewritten when the table content changes.
+
+This builder is run on demand, not by the scheduled data refresh, because it
+transforms ClinGen prose and its output should be reviewed.
+
 Usage examples:
 
     python3 -m app.services.utilities.clingen_om1_seed_builder
@@ -50,14 +73,40 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
 
+from app.services.utilities.data_manifest import (
+    manifest_path_for,
+    sha256_bytes,
+    today_iso,
+    write_bytes_if_changed,
+    write_manifest,
+)
+from app.services.utilities.oncokb_gene_list import (
+    DEFAULT_GENE_LIST_PATH as DEFAULT_ONCOKB_PATH,
+    read_role_gene_symbols,
+)
+
 
 CSPEC_INDEX_URL = "https://cspec.genome.network/cspec/api/svis"
 MANE_SUMMARY_DIR_URL = "https://ftp.ncbi.nlm.nih.gov/refseq/MANE/MANE_human/current/"
 DEFAULT_TIMEOUT_SECONDS = 30
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_GENES_FILE = REPO_ROOT / "data" / "clinmave" / "genes.txt"
 DEFAULT_OUTPUT_FILE = REPO_ROOT / "data" / "om1_clingen_domains_seed.csv"
+DEFAULT_EXTRACTED_RANGES_FILE = REPO_ROOT / "data" / "om1_clingen_extracted_ranges.csv"
+SEED_FIELDNAMES = [
+    "geneSymbol",
+    "maneTranscript",
+    "maneProtein",
+    "domainName",
+    "startResidue",
+    "endResidue",
+    "excludedResidues",
+    "rowStatus",
+    "source",
+    "sourceVersion",
+    "notes",
+]
+RAW_DESCRIPTION_PATTERN = re.compile(r"rawDescription=(.*)$", flags=re.DOTALL)
 RELEASED_STATUSES = {"Released"}
 RULE_LABELS = {"PM1", "OM1"}
 
@@ -160,8 +209,20 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--genes-file",
         type=Path,
-        default=DEFAULT_GENES_FILE,
-        help=f"Optional file with one gene symbol per line. Defaults to {DEFAULT_GENES_FILE}.",
+        default=None,
+        help="Optional file with one gene symbol per line. With --gene, overrides the OncoKB gene scope.",
+    )
+    parser.add_argument(
+        "--oncokb-file",
+        type=Path,
+        default=DEFAULT_ONCOKB_PATH,
+        help=f"OncoKB Cancer Gene List defining the default gene scope. Defaults to {DEFAULT_ONCOKB_PATH}.",
+    )
+    parser.add_argument(
+        "--extracted-ranges",
+        type=Path,
+        default=DEFAULT_EXTRACTED_RANGES_FILE,
+        help=f"Verified extracted ranges to re-apply. Defaults to {DEFAULT_EXTRACTED_RANGES_FILE}.",
     )
     parser.add_argument(
         "--out",
@@ -238,6 +299,8 @@ def read_gene_file(path: Path | None) -> list[str]:
 def load_target_genes(args: argparse.Namespace) -> list[str]:
     genes = [gene.strip() for gene in args.genes if gene and gene.strip()]
     genes.extend(read_gene_file(args.genes_file))
+    if not genes:
+        genes = read_role_gene_symbols(args.oncokb_file)
     return sorted(set(genes))
 
 
@@ -576,66 +639,192 @@ def collect_spec_genes(spec: dict[str, Any], target_genes: set[str]) -> set[str]
     return matched_genes
 
 
-def write_seed_csv(path: Path, rows: list[SeedRow], mane_by_gene: dict[str, ManeReference]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fieldnames = [
-        "geneSymbol",
-        "maneTranscript",
-        "maneProtein",
-        "domainName",
-        "startResidue",
-        "endResidue",
-        "excludedResidues",
-        "rowStatus",
-        "source",
-        "sourceVersion",
-        "notes",
-    ]
-    with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames)
-        writer.writeheader()
+def seed_rows_to_dicts(rows: list[SeedRow], mane_by_gene: dict[str, ManeReference]) -> list[dict[str, str]]:
+    output: list[dict[str, str]] = []
+    for row in rows:
+        mane_reference = mane_by_gene.get(row.gene_symbol)
+        mane_transcript = mane_reference.refseq_nuc if mane_reference else ""
+        mane_protein = mane_reference.refseq_prot if mane_reference else ""
+        explicit_reference_notes = []
+        if row.source_transcript_accession:
+            explicit_reference_notes.append(f"clingenTranscript={row.source_transcript_accession}")
+        if row.source_protein_accession:
+            explicit_reference_notes.append(f"clingenProtein={row.source_protein_accession}")
+        notes = " | ".join(
+            part
+            for part in [
+                row.notes,
+                f"rowStatus={row.row_status}",
+                f"criteria={row.criteria_label}",
+                f"strength={row.evidence_strength}",
+                f"status={row.spec_status}",
+                f"specId={row.spec_id}",
+                f"extraction={row.extraction_status}",
+                f"maneStatus={mane_reference.mane_status}" if mane_reference else "maneStatus=missing",
+                f"maneVersion={mane_reference.summary_version}" if mane_reference else "",
+                f"specUrl={row.spec_ui_url}",
+                *explicit_reference_notes,
+                f"rawDescription={row.raw_description}",
+            ]
+            if part
+        )
+        output.append(
+            {
+                "geneSymbol": row.gene_symbol,
+                "maneTranscript": mane_transcript,
+                "maneProtein": mane_protein,
+                "domainName": row.domain_name,
+                "startResidue": row.start_residue,
+                "endResidue": row.end_residue,
+                "excludedResidues": row.excluded_residues,
+                "rowStatus": row.row_status,
+                "source": "ClinGen CSPEC",
+                "sourceVersion": row.spec_version,
+                "notes": notes,
+            }
+        )
+    return output
+
+
+def raw_description_of(row: dict[str, str]) -> str:
+    match = RAW_DESCRIPTION_PATTERN.search(row.get("notes") or "")
+    return match.group(1) if match else ""
+
+
+def verify_extracted_row(row: dict[str, str]) -> list[str]:
+    """Every residue number in the row must appear as a number in its ClinGen text."""
+    raw = raw_description_of(row)
+    label = f"{row.get('geneSymbol')} {row.get('domainName')} {row.get('startResidue')}-{row.get('endResidue')}"
+    if not raw:
+        return [f"{label}: no rawDescription stored"]
+    numbers = set(re.findall(r"\d+", raw))
+    errors = []
+    for field in ("startResidue", "endResidue"):
+        value = (row.get(field) or "").strip()
+        if not value.isdigit():
+            errors.append(f"{label}: {field} is not a number")
+        elif value not in numbers:
+            errors.append(f"{label}: {value} not found in the ClinGen text")
+    return errors
+
+
+def read_extracted_ranges(path: Path | None) -> list[dict[str, str]]:
+    if path is None or not path.exists():
+        return []
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        return list(csv.DictReader(handle))
+
+
+def apply_extracted_ranges(
+    seed_rows: list[dict[str, str]],
+    extracted_rows: list[dict[str, str]],
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Replace ``missing_boundaries`` rows with verified extracted ranges.
+
+    Extracted rows are grouped by gene and verbatim ClinGen text. A group is
+    applied only if the freshly built table still has a ``missing_boundaries``
+    row for that gene with identical text, and every row passes
+    ``verify_extracted_row``. Otherwise the gene is flagged and left unchanged.
+    Returns the merged rows and a list of flag messages.
+    """
+    groups: dict[tuple[str, str], list[dict[str, str]]] = {}
+    for row in extracted_rows:
+        key = ((row.get("geneSymbol") or "").strip().upper(), raw_description_of(row))
+        groups.setdefault(key, []).append(row)
+
+    flags: list[str] = []
+    replaced_ids: set[int] = set()
+    added: list[dict[str, str]] = []
+    for (gene, raw), rows in sorted(groups.items()):
+        targets = [
+            seed_row
+            for seed_row in seed_rows
+            if seed_row["geneSymbol"].upper() == gene
+            and seed_row["rowStatus"] == "missing_boundaries"
+            and raw_description_of(seed_row) == raw
+        ]
+        if not targets:
+            flags.append(
+                f"{gene}: ClinGen rule text no longer matches the stored extraction "
+                f"({len(rows)} rows not applied); re-extract from the current specification"
+            )
+            continue
+        errors = [error for row in rows for error in verify_extracted_row(row)]
+        if errors:
+            flags.extend(f"{gene}: {error}" for error in errors)
+            continue
+        template = targets[0]
         for row in rows:
-            mane_reference = mane_by_gene.get(row.gene_symbol)
-            mane_transcript = mane_reference.refseq_nuc if mane_reference else ""
-            mane_protein = mane_reference.refseq_prot if mane_reference else ""
-            explicit_reference_notes = []
-            if row.source_transcript_accession:
-                explicit_reference_notes.append(f"clingenTranscript={row.source_transcript_accession}")
-            if row.source_protein_accession:
-                explicit_reference_notes.append(f"clingenProtein={row.source_protein_accession}")
-            notes = " | ".join(
-                part
-                for part in [
-                    row.notes,
-                    f"rowStatus={row.row_status}",
-                    f"criteria={row.criteria_label}",
-                    f"strength={row.evidence_strength}",
-                    f"status={row.spec_status}",
-                    f"specId={row.spec_id}",
-                    f"extraction={row.extraction_status}",
-                    f"maneStatus={mane_reference.mane_status}" if mane_reference else "maneStatus=missing",
-                    f"maneVersion={mane_reference.summary_version}" if mane_reference else "",
-                    f"specUrl={row.spec_ui_url}",
-                    *explicit_reference_notes,
-                    f"rawDescription={row.raw_description}",
-                ]
-                if part
-            )
-            writer.writerow(
-                {
-                    "geneSymbol": row.gene_symbol,
-                    "maneTranscript": mane_transcript,
-                    "maneProtein": mane_protein,
-                    "domainName": row.domain_name,
-                    "startResidue": row.start_residue,
-                    "endResidue": row.end_residue,
-                    "excludedResidues": row.excluded_residues,
-                    "rowStatus": row.row_status,
-                    "source": "ClinGen CSPEC",
-                    "sourceVersion": row.spec_version,
-                    "notes": notes,
-                }
-            )
+            merged = {field: row.get(field, "") for field in SEED_FIELDNAMES}
+            merged["rowStatus"] = "ready"
+            for field in ("maneTranscript", "maneProtein", "sourceVersion"):
+                merged[field] = template[field]
+            added.append(merged)
+        replaced_ids.update(id(target) for target in targets)
+
+    merged_rows = [row for row in seed_rows if id(row) not in replaced_ids] + added
+    return merged_rows, flags
+
+
+def sort_seed_dicts(rows: list[dict[str, str]]) -> list[dict[str, str]]:
+    def residue(value: str) -> int:
+        return int(value) if value.isdigit() else 999999
+
+    return sorted(
+        rows,
+        key=lambda row: (
+            row["geneSymbol"],
+            row["rowStatus"],
+            residue(row["startResidue"]),
+            residue(row["endResidue"]),
+            row["domainName"],
+            row["notes"],
+        ),
+    )
+
+
+def render_seed_csv(rows: list[dict[str, str]]) -> bytes:
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=SEED_FIELDNAMES, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue().encode("utf-8")
+
+
+def write_seed_table(
+    path: Path,
+    rows: list[dict[str, str]],
+    mane_by_gene: dict[str, ManeReference],
+    target_gene_count: int,
+    flags: list[str],
+) -> bool:
+    data = render_seed_csv(rows)
+    changed = write_bytes_if_changed(path, data)
+    if changed:
+        status_counts: dict[str, int] = {}
+        for row in rows:
+            status_counts[row["rowStatus"]] = status_counts.get(row["rowStatus"], 0) + 1
+        mane_versions = sorted({ref.summary_version for ref in mane_by_gene.values() if ref.summary_version})
+        write_manifest(
+            manifest_path_for(path),
+            {
+                "source": "ClinGen CSPEC PM1/OM1 rule text",
+                "sourceUrl": CSPEC_INDEX_URL,
+                "snapshotDate": today_iso(),
+                "maneVersion": ", ".join(mane_versions),
+                "sha256": sha256_bytes(data),
+                "targetGenes": target_gene_count,
+                "rows": len(rows),
+                "rowStatusCounts": dict(sorted(status_counts.items())),
+                "readyGenes": len({row["geneSymbol"] for row in rows if row["rowStatus"] == "ready"}),
+                "extractedRangesApplied": sum(
+                    1 for row in rows if "extraction=ai_assisted_verified" in row["notes"]
+                ),
+                "flags": flags,
+                "notes": "Built by app/services/utilities/clingen_om1_seed_builder.py. Design: docs/v2-design.md section 5.3.",
+            },
+        )
+    return changed
 
 
 def main(argv: Iterable[str] | None = None) -> int:
@@ -730,20 +919,15 @@ def main(argv: Iterable[str] | None = None) -> int:
             )
         )
 
-    rows.sort(
-        key=lambda row: (
-            row.gene_symbol,
-            row.row_status,
-            row.criteria_label,
-            row.extraction_status,
-            int(row.start_residue) if row.start_residue.isdigit() else 999999,
-            row.domain_name,
-        )
-    )
-    write_seed_csv(args.out, rows, mane_by_gene)
+    seed_dicts = seed_rows_to_dicts(rows, mane_by_gene)
+    merged, flags = apply_extracted_ranges(seed_dicts, read_extracted_ranges(args.extracted_ranges))
+    merged = sort_seed_dicts(merged)
+    changed = write_seed_table(args.out, merged, mane_by_gene, len(target_genes), flags)
 
-    print(f"wrote {len(rows)} rows to {args.out}")
-    return 0
+    print(f"{'wrote' if changed else 'unchanged:'} {len(merged)} rows in {args.out}")
+    for flag in flags:
+        print(f"FLAG: {flag}")
+    return 1 if flags else 0
 
 
 if __name__ == "__main__":

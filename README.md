@@ -11,6 +11,7 @@ The live API can be explored and tested directly at https://oncogenicity-predict
 - [docs/evidence-and-scoring.md](docs/evidence-and-scoring.md): current evidence rule logic, data dependencies, and scoring semantics
 - [docs/architecture-notes.md](docs/architecture-notes.md): current system architecture, flow, and implementation notes
 - [docs/evaluation.md](docs/evaluation.md): evaluation workflow that compares the prediction output against a curated reference set.
+- [CHANGELOG.md](CHANGELOG.md): changes by version, with scoring changes listed separately. Versions follow semantic versioning keyed to scoring behaviour (major: any change that can alter a score or classification; minor: output additions and curated-data refreshes; patch: fixes and docs). The running version is reported by `GET /health` and in each FHIR Observation's `method.coding[0].version`.
 
 ## Endpoints
 
@@ -24,10 +25,10 @@ The live API can be explored and tested directly at https://oncogenicity-predict
 - `GET /docs`
 
 The current `GET /annotateVariant` endpoint accepts a single variant in HGVS or SPDI format, normalizes it through ClinGen, annotates it through Ensembl VEP, and returns the internal `AnnotatedVariant` JSON shape.
-The current `GET /summarizeEvidence` endpoint accepts a single variant in HGVS or SPDI format and returns the raw evidence summary JSON before FHIR Observation mapping. It also accepts an optional `tumorType` query parameter used by context-dependent evidence rules. If no evidence lanes are evaluable, the summary returns a top-level `dataAbsentReason` plus a `predictionStatement`, and omits final score/classification.
+The current `GET /summarizeEvidence` endpoint accepts a single variant in HGVS or SPDI format and returns the raw evidence summary JSON before FHIR Observation mapping. It also accepts an optional `tumorType` query parameter used by context-dependent evidence rules; the summary echoes it as `tumorType`, along with the `algorithmVersion` that produced the result. If no evidence lanes are evaluable, the summary returns a top-level `dataAbsentReason` plus a `predictionStatement`, and omits final score/classification.
 The current `GET /predictOncogenicity` endpoint accepts a single variant in HGVS or SPDI format, normalizes it through ClinGen, annotates it through Ensembl VEP, evaluates the currently implemented evidence pipelines, and returns a single FHIR Observation-style prediction object with final classification when available plus only score-contributing evidence components. If no evidence lanes are evaluable, the FHIR Observation instead uses a top-level `dataAbsentReason`. It also accepts an optional `tumorType` query parameter used by context-dependent evidence rules.
 The current `POST /predictOncogenicity` endpoint accepts a list of variants in HGVS or SPDI format, which may be mixed within one request, and returns a FHIR `Bundle` containing one `Observation` resource per input variant. It also accepts an optional top-level `tumorType` field applied to every variant in the batch.
-If VEP annotation fails for a variant, the prediction endpoints still return an in-band observation rather than failing the whole request, but the clinician-facing FHIR component list remains compact and may therefore be empty, with a top-level `dataAbsentReason` describing the unavailable overall prediction. The full audit surface lives in `GET /summarizeEvidence`.
+If VEP annotation fails for a variant, the prediction endpoints still return an in-band observation rather than failing the whole request, but the clinician-facing FHIR component list remains compact and may therefore be empty, with a top-level `dataAbsentReason` describing the unavailable overall prediction. The full audit surface lives in `GET /summarizeEvidence`, whose `annotationError` field records why each VEP query form failed. VEP calls are retried on timeouts, network errors, 429, and 5xx (honoring `Retry-After`); see `docs/architecture-notes.md` for the `VEP_*` settings.
 Normalization failures are different: if a variant is rejected, cannot be translated from SPDI, or cannot be normalized by ClinGen, the endpoint returns HTTP 400 with an error message, and for `POST /predictOncogenicity` that fails the whole batch.
 
 ## Variant Input
@@ -86,7 +87,7 @@ Render will:
 
 - install dependencies with `pip install -r requirements.txt`
 - start the API with `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-- check service health at `/health`
+- check service health at `/health`, which also reports the algorithm version and the snapshot date of each curated data source
 
 After deployment, the interactive API docs should be available at `/docs` on the Render URL, currently https://oncogenicity-predictor.onrender.com/docs.
 
@@ -94,10 +95,10 @@ After deployment, the interactive API docs should be available at `/docs` on the
 
 This is an incremental implementation.
 
-- Current behavior: HGVS and SPDI input, NCBI-backed SPDI-to-HGVS translation, ClinGen-backed normalization, Ensembl VEP annotation, population, computational, hotspot, predictive, OM1, OP2, and ClinMAVE-backed functional evidence scoring, and single-Observation prediction output for the prediction endpoints
+- Current behavior: HGVS and SPDI input, NCBI-backed SPDI-to-HGVS translation, ClinGen-backed normalization, Ensembl VEP annotation (with CADD and SpliceAI), population, computational, hotspot, predictive (ClinVar and CIViC), OM1, OP2, and ClinMAVE-backed functional evidence scoring, and single-Observation prediction output for the prediction endpoints
 - Planned later behavior: additional evidence pipelines and further scoring refinements
 
-The current rule set is deliberately narrower than mature manual-curation frameworks. Many disease-specific, gene-specific, and expert-panel-specific caveats and special cases are still documented limitations in v1 rather than automated logic.
+The current rule set is deliberately narrower than mature manual-curation frameworks. Many disease-specific, gene-specific, and expert-panel-specific caveats and special cases are still documented limitations rather than automated logic.
 
 The current annotation payload from `GET /annotateVariant` includes:
 
@@ -109,6 +110,7 @@ The current annotation payload from `GET /annotateVariant` includes:
 - `computationalAnnotation.cadd`
 - `computationalAnnotation.phyloP100wayVertebrate`
 - `computationalAnnotation.fathmmXfCoding`
+- `computationalAnnotation.spliceAi` (SpliceAI delta scores `dsAg`, `dsAl`, `dsDg`, `dsDl` and `maxDeltaScore`, when VEP provides them)
 
 The embedded normalized payload can include:
 
@@ -119,13 +121,14 @@ The embedded normalized payload can include:
 Current annotation behavior includes:
 
 - VEP query order: `genomic_hgvs.GRCh38`, then `transcript_hgvs.mane_select_b38`
-- no additional VEP fallback after those two attempts in v1
+- no additional VEP fallback after those two query forms (each is retried on timeouts, network errors, 429, and 5xx)
 - backfilling `transcript_hgvs.mane_select_b38` from VEP when ClinGen does not provide MANE Select but VEP does
 
 The current single-variant prediction payload from `GET /predictOncogenicity` includes:
 
 - top-level `Observation.issued` for the prediction timestamp
-- top-level `Observation.extension` carrying the submitted variant string exactly as provided (HGVS or SPDI)
+- top-level `Observation.extension` carrying the submitted variant string exactly as provided (HGVS or SPDI), plus a `tumor-type` extension (`https://oncogenicity-predictor.example/fhir/StructureDefinition/tumor-type`, `valueString`) when `tumorType` was supplied
+- top-level `Observation.method`: `coding[0]` identifies the algorithm (`code` `oncogenicity-predictor`) and carries its version in `coding[0].version` (e.g. `2.0.0`); `text` is a human-readable form such as `OncogenicityPredictor v2.0.0 (https://github.com/rhdolin/oncogenicity-predictor)`. Clients should read the version from `coding[0].version`, not parse the text
 - top-level `Observation.valueInteger` for the overall score when available
 - top-level `Observation.interpretation` for the final classification when available
 - top-level `Observation.dataAbsentReason` when the overall prediction is unavailable
@@ -142,31 +145,40 @@ The current batch prediction payload from `POST /predictOncogenicity` includes:
 
 Current functional evidence behavior includes:
 
-- local ClinMAVE-backed lookup from `data/clinmave/variants.<GENE>.csv`
+- local ClinMAVE-backed lookup from gzip-compressed per-gene exports, `data/clinmave/variants.<GENE>.csv.gz`
 - lazy per-gene CSV loading with in-process caching on first use
-- exact transcript-HGVS matching against `normalizedVariant.transcript_hgvs.mane_select_b38`
+- exact transcript-HGVS matching against `normalizedVariant.transcript_hgvs.mane_select_b38`, then, for missense variants with no exact match, a protein-level fallback on the same amino-acid change and transcript accession
 - `OS2` for oncogene plus gain-of-function and tumor suppressor gene plus loss-of-function
 - `SBS2` score `-4` for functionally normal variants in resolved oncogene or tumor suppressor gene contexts
 - score `0` with `applied` status for opposite-direction abnormal functional results
-- score `0` with `applied` status when ClinMAVE contains conflicting functional classifications for the same exact matched variant
+- score `0` with `applied` status when ClinMAVE contains conflicting functional classifications for the matched variant
 - `not_available` when ClinMAVE does not provide usable evidence for the queried gene, variant, or tumor-type context
 - optional `tumorType` support on evidence and prediction endpoints for context-dependent genes such as `GATA3`
 
-The current retained ClinMAVE gene panel is:
+The retained ClinMAVE gene panel is every ClinMAVE gene with an OncoKB Cancer Gene List role (`ONCOGENE`, `TSG`, or `ONCOGENE_AND_TSG`): currently 202 genes. `data/clinmave/download-manifest.csv` lists the panel genes with per-gene snapshot dates and checksums, and `data/clinmave/SOURCE.md` records the panel rule and provenance. Both are generated by the ClinMAVE downloader.
 
-`AKT1`, `ALK`, `ARID1A`, `ATM`, `BAP1`, `BRAF`, `BRCA1`, `BRCA2`, `CDK4`, `CDK6`, `CHEK2`, `EGFR`, `ERBB2`, `GATA3`, `HRAS`, `JAK2`, `KRAS`, `MET`, `MYC`, `NF1`, `NRAS`, `PIK3CA`, `PTEN`, `SMAD4`, `TP53`, and `VHL`.
+Curated data snapshots are refreshed with these utilities. Each writes its data only when the content changed, together with a machine-readable manifest (source URL, snapshot date, source version where one exists, checksum):
 
-`data/clinmave/genes.txt` is the source-of-truth manifest for that retained panel.
+| Data | Utility | Manifest |
+| --- | --- | --- |
+| OncoKB Cancer Gene List, `data/OncoKB_CancerGeneList.tsv` | `python -m app.services.utilities.oncokb_gene_list` | `data/OncoKB_CancerGeneList.tsv.manifest.json` |
+| ClinMAVE panel, `data/clinmave/` | `python -m app.services.utilities.clinmave_downloader` | `data/clinmave/download-manifest.csv`, `data/clinmave/SOURCE.md` |
+| CIViC oncogenicity assertions, `data/civic/oncogenicity_assertions.tsv` | `python -m app.services.utilities.civic_assertions_downloader` | `data/civic/oncogenicity_assertions.tsv.manifest.json` |
+| cBioPortal hotspot supplement, `data/hotspots_supplement.csv` | `python -m app.services.utilities.hotspot_supplement_builder` | `data/hotspots_supplement.csv.manifest.json` |
+| ClinGen OM1 domain table, `data/om1_clingen_domains_seed.csv` (run on demand and reviewed) | `python -m app.services.utilities.clingen_om1_seed_builder` | `data/om1_clingen_domains_seed.csv.manifest.json` |
+
+`python -m app.services.utilities.refresh_data` runs the first four in one go (OncoKB first, since the others use its gene roles) and prints a summary of what changed (including each source's size before and after), with a draft changelog entry. Before writing, each downloader runs a sanity gate: the expected columns must be present, and the data must not be empty or more than 20% smaller than the previous snapshot (for ClinMAVE, per gene and for the panel as a whole, checked before any file is removed). If the gate fails, the previous data is kept and the source is reported as failed, so an unannounced upstream format change shows up as a failure rather than as a quiet loss of evidence. The OM1 builder is not included; it is run on demand and its output reviewed. A monthly GitHub Actions workflow (`.github/workflows/data-refresh.yml`, also runnable by hand from the Actions tab) runs the refresh command and opens a pull request when any data changed; when nothing changed, it does nothing. The workflow never approves or merges; pull requests wait for review. It needs the repository setting "Allow GitHub Actions to create and approve pull requests" (Settings → Actions → General; GitHub has no create-only option) and only runs on a schedule from the default branch. A failing source fails the job, which GitHub reports by email.
 
 The current computational pipeline is intentionally narrow:
 
-- `OP1` is applied when `CADD PHRED >= 15`, including non-missense variants with usable CADD annotation
+- `OP1` is applied when `CADD PHRED >= 15` or the SpliceAI max delta score is `>= 0.20` (predicted splicing effect), including non-missense variants; `matchedData.op1Lines` records which line fired
 - `SBP1` is applied only for missense variants when `CADD PHRED < 15` and `FATHMM-XF` is concordantly benign or neutral
-- `FATHMM-XF` values currently come from Ensembl REST VEP `dbNSFP` fields such as `fathmm-xf_coding_pred`
+- `FATHMM-XF` values currently come from Ensembl REST VEP `dbNSFP` fields such as `fathmm-xf_coding_pred`; SpliceAI scores come from VEP's `SpliceAI=1` option (precomputed for SNVs, 1-base insertions, and deletions up to 4 bases)
+- `SBP2` (predictive lane) requires a synonymous variant with `phyloP < 2.0` and a SpliceAI max delta score `<= 0.10` (no predicted splicing impact); without SpliceAI scores it falls back to the conservation-only check and records that splicing was not assessed
 
 The bundled hotspot workbook at `data/hotspots_v2.xlsx` is sourced from Cancer Hotspots: https://www.cancerhotspots.org/#/home
 
-The current hotspot pipeline loads that workbook into an in-memory cache on first use. It applies the legacy `OS3`, `OM3`, and `OP3` thresholds using exact gene plus protein-event matching, with SNVs requiring exact amino-acid substitution agreement and indels limited to direct matches supported by the workbook's native representation.
+The current hotspot pipeline loads that workbook into an in-memory cache on first use. It applies the legacy `OS3`, `OM3`, and `OP3` thresholds using exact gene plus protein-event matching, with SNVs requiring exact amino-acid substitution agreement and indels limited to direct matches supported by the workbook's native representation. For SNVs, residue and same-change counts are each the higher of the workbook and the cBioPortal supplement (`data/hotspots_supplement.csv`), which adds hematologic cohorts and only supplies `OM3`/`OS3`. Recurrent TERT promoter variants are matched on genomic position from `data/noncoding_hotspots.csv`.
 
 The current OM1 pipeline uses the curated local ClinGen-derived table at `data/om1_clingen_domains_seed.csv`. Runtime evaluation is intentionally limited to rows with `rowStatus=ready`, requires a MANE Select transcript consequence with a localized protein-altering event and resolvable residue position or span, and applies `OM1` with score `2` when that event overlaps a curated critical domain interval.
 

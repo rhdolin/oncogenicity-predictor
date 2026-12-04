@@ -1,0 +1,8 @@
+numInputRows,numPredictionUnavailable,numCategoryTested,numScoreTested,observedAgreement,weightedAgreementLinear,expectedWeightedLinear,weightedKappaLinear,weightedAgreementQuadratic,expectedWeightedQuadratic,weightedKappaQuadratic,adjacentDisagreements,extremeDisagreements,diagonalAgreement,exactScoreAgreement,exactScoreAgreementRate,scoreWithin2,scoreWithin2Rate,scoreGreaterThan2,scoreGreaterThan2Rate
+135,0,135,135,0.8074074074074075,0.9,0.764636488340192,0.575125305979718,0.9462962962962963,0.875679012345679,0.5680238331678252,25,1,109,28,0.2074074074074074,95,0.7037037037037037,40,0.2962962962962963
+
+Confusion Matrix (Reference -> Predicted)
+,Predicted_Benign,Predicted_VUS,Predicted_Oncogenic
+Reference_Benign,0,4,0
+Reference_VUS,1,78,7
+Reference_Oncogenic,1,13,31

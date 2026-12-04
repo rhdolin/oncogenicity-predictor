@@ -45,6 +45,19 @@ class BasicAnnotation(BaseModel):
 class CaddAnnotation(BaseModel):
     phred: float | None = None
     raw: float | None = None
+    # "cadd_plugin": Ensembl VEP CADD plugin (genome-wide CADD files) in the main request;
+    # "cadd_plugin_dedicated_request": the same plugin, from a separate CADD-only request.
+    source: str | None = None
+
+
+class SpliceAiAnnotation(BaseModel):
+    """SpliceAI delta scores (0-1) from Ensembl VEP: acceptor/donor gain and loss."""
+
+    dsAg: float | None = None
+    dsAl: float | None = None
+    dsDg: float | None = None
+    dsDl: float | None = None
+    maxDeltaScore: float | None = None
 
 
 class FathmmXfCodingAnnotation(BaseModel):
@@ -57,12 +70,23 @@ class ComputationalAnnotation(BaseModel):
     cadd: CaddAnnotation = Field(default_factory=CaddAnnotation)
     phyloP100wayVertebrate: float | None = None
     fathmmXfCoding: FathmmXfCodingAnnotation = Field(default_factory=FathmmXfCodingAnnotation)
+    spliceAi: SpliceAiAnnotation = Field(default_factory=SpliceAiAnnotation)
+
+
+class AnnotationQueryFailure(BaseModel):
+    """Why one VEP query form failed, after any retries."""
+
+    query: str
+    cause: str
+    httpStatus: int | None = None
+    attempts: int = 1
 
 
 class AnnotationError(BaseModel):
     source: str
     message: str
     attemptedQueries: list[str] = Field(default_factory=list)
+    failures: list[AnnotationQueryFailure] = Field(default_factory=list)
 
 
 class AnnotatedVariant(BaseModel):

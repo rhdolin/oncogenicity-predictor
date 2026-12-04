@@ -4,10 +4,17 @@ from datetime import datetime
 import httpx
 
 from app.main import app
-from app.models.annotated_variant import AnnotatedVariant, BasicAnnotation, TranscriptConsequence
+from app.models.annotated_variant import (
+    AnnotatedVariant,
+    AnnotationQueryFailure,
+    BasicAnnotation,
+    CaddAnnotation,
+    TranscriptConsequence,
+)
 from app.models.normalized_variant import NormalizationMetadata, NormalizedVariant
 from app.models.prediction import EvidenceResult, OncogenicityEvidence
 from app.services.annotation import variant_annotator
+from app.services.evidence import civic_assertions
 from app.services.evidence import functional
 from app.services.evidence import gene_roles
 from app.services.evidence import hotspots
@@ -16,9 +23,17 @@ from app.services.evidence import op2
 from app.services.evidence import predictive
 from app.services.normalization import variant_normalizer
 from app.services.scoring import apply_evidence_interaction_rules
+import gzip
+from app.version import ALGORITHM_VERSION
+
+
+def _write_gzip_text(path, text: str, encoding: str = "utf-8") -> None:
+    """Write a gzip-compressed text fixture (ClinMAVE files are stored as .csv.gz)."""
+    path.write_bytes(gzip.compress(text.encode(encoding)))
 
 
 REAL_FETCH_VEP_ANNOTATION_RECORD = variant_annotator.fetch_vep_annotation_record
+REAL_LOAD_CIVIC_INDEX = civic_assertions.load_civic_index
 REAL_PACE_NCBI_VARIATION_REQUEST = variant_normalizer._pace_ncbi_variation_request
 
 
@@ -193,7 +208,11 @@ def stub_clingen_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda normalized_variant: VEP_SAMPLE_RECORD,
     )
     monkeypatch.setattr(variant_normalizer, "_pace_ncbi_variation_request", lambda: None)
+    monkeypatch.setattr(variant_annotator, "_fetch_dedicated_cadd", lambda query: CaddAnnotation())
     monkeypatch.setattr(hotspots, "_get_hotspot_index", lambda: EMPTY_HOTSPOT_INDEX)
+    monkeypatch.setattr(hotspots, "_get_supplement_index", lambda: hotspots.EMPTY_SUPPLEMENT_INDEX)
+    monkeypatch.setattr(hotspots, "_get_noncoding_index", lambda: {})
+    monkeypatch.setattr(civic_assertions, "load_civic_index", lambda: civic_assertions.EMPTY_CIVIC_INDEX)
     monkeypatch.setattr(predictive, "search_clinvar_variation_ids", lambda query, retmax=100: [])
     monkeypatch.setattr(predictive, "fetch_clinvar_summaries", lambda variation_ids: {})
     functional._GENE_INDEX_CACHE.clear()
@@ -208,6 +227,26 @@ def test_root_exposes_docs() -> None:
 
     assert response.status_code == 200
     assert response.json()["docs"] == "/docs"
+    assert response.json()["algorithmVersion"] == ALGORITHM_VERSION
+
+
+def test_health_and_openapi_report_algorithm_version() -> None:
+    health = client.get("/health").json()
+    assert health["status"] == "ok"
+    assert health["algorithmVersion"] == ALGORITHM_VERSION
+    assert set(health["dataSnapshots"]) == {
+        "cancerHotspots",
+        "civicAssertions",
+        "clinmave",
+        "geneRoles",
+        "hotspotSupplement",
+        "nonCodingHotspots",
+        "om1Domains",
+        "op2Rules",
+    }
+    for snapshot in health["dataSnapshots"].values():
+        assert snapshot["snapshotDate"]
+    assert client.get("/openapi.json").json()["info"]["version"] == ALGORITHM_VERSION
 
 
 def test_predict_single_returns_observation() -> None:
@@ -224,8 +263,15 @@ def test_predict_single_returns_observation() -> None:
     datetime.fromisoformat(body["issued"].replace("Z", "+00:00"))
     assert body["code"]["coding"][0]["code"] == "oncogenicity-prediction"
     assert body["method"] == {
-        "coding": [],
-        "text": "OncogenicityPredictor v1 (https://github.com/rhdolin/oncogenicity-predictor)",
+        "coding": [
+            {
+                "system": "https://oncogenicity-predictor.example/fhir/CodeSystem/temp-codes",
+                "version": ALGORITHM_VERSION,
+                "code": "oncogenicity-predictor",
+                "display": "OncogenicityPredictor",
+            }
+        ],
+        "text": f"OncogenicityPredictor v{ALGORITHM_VERSION} (https://github.com/rhdolin/oncogenicity-predictor)",
     }
     assert body["valueInteger"] == 2
     assert body["interpretation"][0]["coding"][0]["code"] == "VUS"
@@ -260,6 +306,76 @@ def test_predict_single_returns_observation() -> None:
         "CADD supports oncogenicity for this variant (PHRED 25.3; most severe consequence missense_variant)."
     )
     assert "dataAbsentReason" not in computational
+
+
+TUMOR_TYPE_EXTENSION = {
+    "url": "https://oncogenicity-predictor.example/fhir/StructureDefinition/tumor-type",
+    "valueString": "Breast Cancer",
+}
+
+
+def test_predict_single_echoes_tumor_type_extension_only_when_supplied() -> None:
+    with_tumor = client.get(
+        "/predictOncogenicity",
+        params={"variant": "NM_004119.3:c.2073T>G", "tumorType": "Breast Cancer"},
+    ).json()
+    without_tumor = client.get(
+        "/predictOncogenicity",
+        params={"variant": "NM_004119.3:c.2073T>G"},
+    ).json()
+
+    assert with_tumor["extension"][1] == TUMOR_TYPE_EXTENSION
+    assert len(with_tumor["extension"]) == 2
+    assert [ext["url"] for ext in without_tumor["extension"]] == [
+        "https://oncogenicity-predictor.example/fhir/StructureDefinition/submitted-variant"
+    ]
+    assert "tumor-type" not in str(with_tumor["component"])
+
+
+def test_predict_batch_copies_tumor_type_onto_every_observation() -> None:
+    body = client.post(
+        "/predictOncogenicity",
+        json={"variants": ["NM_004119.3:c.2073T>G", "NM_004119.3:c.2073T>G"], "tumorType": "Breast Cancer"},
+    ).json()
+
+    assert body["total"] == 2
+    for entry in body["entry"]:
+        assert TUMOR_TYPE_EXTENSION in entry["resource"]["extension"]
+
+
+def test_summarize_evidence_echoes_tumor_type_and_algorithm_version() -> None:
+    with_tumor = client.get(
+        "/summarizeEvidence",
+        params={"variant": "NM_004119.3:c.2073T>G", "tumorType": "Breast Cancer"},
+    ).json()
+    without_tumor = client.get(
+        "/summarizeEvidence",
+        params={"variant": "NM_004119.3:c.2073T>G"},
+    ).json()
+
+    assert with_tumor["tumorType"] == "Breast Cancer"
+    assert with_tumor["algorithmVersion"] == ALGORITHM_VERSION
+    assert without_tumor["tumorType"] is None
+    assert without_tumor["algorithmVersion"] == ALGORITHM_VERSION
+    assert without_tumor["annotationError"] is None
+
+
+def test_summarize_evidence_records_data_snapshots_per_lane() -> None:
+    evidence = client.get("/summarizeEvidence", params={"variant": "NM_004119.3:c.2073T>G"}).json()[
+        "oncogenicityEvidence"
+    ]
+    expected = {
+        "hotspots": {"cancerHotspots", "hotspotSupplement", "nonCodingHotspots"},
+        "predictive": {"geneRoles", "civicAssertions"},
+        "om1": {"om1Domains"},
+        "op2": {"op2Rules"},
+        "functional": {"clinmave", "geneRoles"},
+    }
+    for lane, sources in expected.items():
+        matched = evidence[lane]["matchedData"]
+        assert matched is not None, lane
+        assert set(matched["dataSnapshots"]) == sources, lane
+    assert "dataSnapshots" not in (evidence["population"]["matchedData"] or {})
 
 
 def test_annotate_single_returns_annotated_variant() -> None:
@@ -816,7 +932,7 @@ def test_functional_gene_not_in_retained_panel_is_not_available() -> None:
 def test_functional_atm_match_applies_os2(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     clinmave_dir = tmp_path / "clinmave"
     clinmave_dir.mkdir()
-    (clinmave_dir / "variants.ATM.csv").write_text(
+    _write_gzip_text(clinmave_dir / "variants.ATM.csv.gz",
         '"Identifier","Chrom","Position","Ref/Alt","Gene name","Score","Dataset ID","Molecular consequence","Functional description","Phenotype","Cross-assay hits","Functional classification","ClinVar information","Population frequency","TCGA summary","MAVE technique","Mutagenesis strategy","Publication"\n'  # noqa: E501
         '"NM_000051.4(ATM):c.283C>T (p.Gln95Ter)","chr11","108229275","C/T","ATM","-0.315","dataset0078","Nonsense","Reduced ATM function in model system","ATM-mediated anti-cell growth with Olaparib","5","Loss-of-function","Pathogenic/Likely pathogenic","6.19792e-07","NA","CRISPR-Based Genome Editing","Base editing","33606978"\n',  # noqa: E501
         encoding="utf-8",
@@ -936,7 +1052,7 @@ def test_functional_atm_normal_match_applies_sbs2(
 ) -> None:
     clinmave_dir = tmp_path / "clinmave"
     clinmave_dir.mkdir()
-    (clinmave_dir / "variants.ATM.csv").write_text(
+    _write_gzip_text(clinmave_dir / "variants.ATM.csv.gz",
         '"Identifier","Chrom","Position","Ref/Alt","Gene name","Score","Dataset ID","Molecular consequence","Functional description","Phenotype","Cross-assay hits","Functional classification","ClinVar information","Population frequency","TCGA summary","MAVE technique","Mutagenesis strategy","Publication"\n'  # noqa: E501
         '"NM_000051.4(ATM):c.283C>T (p.Gln95Ter)","chr11","108229275","C/T","ATM","-0.315","dataset0078","Nonsense","Neutral ATM function in model system","ATM-mediated anti-cell growth with Olaparib","5","Functionally normal","Pathogenic/Likely pathogenic","6.19792e-07","NA","CRISPR-Based Genome Editing","Base editing","33606978"\n',  # noqa: E501
         encoding="utf-8",
@@ -1047,10 +1163,106 @@ def test_functional_atm_normal_match_applies_sbs2(
     assert functional_evidence["evidenceCode"] == "SBS2"
 
 
+CLINMAVE_HEADER = (
+    '"Identifier","Chrom","Position","Ref/Alt","Gene name","Score","Dataset ID","Molecular consequence",'
+    '"Functional description","Phenotype","Cross-assay hits","Functional classification","ClinVar information",'
+    '"Population frequency","TCGA summary","MAVE technique","Mutagenesis strategy","Publication"\n'
+)
+
+
+def _clinmave_row(identifier: str, classification: str, dataset: str = "dataset0001") -> str:
+    return (
+        f'"{identifier}","chr13","28027222","A/T","FLT3","1.0","{dataset}","Missense","desc","pheno","1",'
+        f'"{classification}","","","NA","Deep Mutational Scanning","Saturation mutagenesis","12345678"\n'
+    )
+
+
+def _functional_with_clinmave_rows(monkeypatch: pytest.MonkeyPatch, tmp_path, rows: list[str], vep_record=None) -> dict:
+    clinmave_dir = tmp_path / "clinmave"
+    clinmave_dir.mkdir()
+    _write_gzip_text(clinmave_dir / "variants.FLT3.csv.gz", CLINMAVE_HEADER + "".join(rows))
+    monkeypatch.setattr(functional, "CLINMAVE_DATA_DIR", clinmave_dir)
+    functional._GENE_INDEX_CACHE.clear()
+    if vep_record is not None:
+        monkeypatch.setattr(variant_annotator, "fetch_vep_annotation_record", lambda normalized_variant: vep_record)
+    body = client.get("/summarizeEvidence", params={"variant": "NM_004119.3:c.2073T>G"}).json()
+    return body["oncogenicityEvidence"]["functional"]
+
+
+def test_functional_protein_fallback_matches_same_missense_change(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    functional_evidence = _functional_with_clinmave_rows(
+        monkeypatch,
+        tmp_path,
+        [
+            _clinmave_row("NM_004119.2(FLT3):c.2073T>A (p.Phe691Leu)", "Gain-of-function"),
+            _clinmave_row("NM_004119.3(FLT3):c.2071T>C (p.Phe691Ser)", "Loss-of-function"),
+        ],
+    )
+    assert functional_evidence["evidenceCode"] == "OS2"
+    assert functional_evidence["matchedData"]["matchType"] == "protein"
+    assert functional_evidence["matchedData"]["matchingClinmaveIdentifiers"] == [
+        "NM_004119.2(FLT3):c.2073T>A (p.Phe691Leu)"
+    ]
+    assert functional_evidence["matchedData"]["maneSelectB38"] == "NM_004119.3:c.2073T>G"
+    assert functional_evidence["matchedData"]["clinmaveTranscriptHgvs"] == "NM_004119.2:c.2073T>A"
+
+
+def test_functional_exact_match_takes_precedence_over_protein_match(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    functional_evidence = _functional_with_clinmave_rows(
+        monkeypatch,
+        tmp_path,
+        [
+            _clinmave_row("NM_004119.3(FLT3):c.2073T>G (p.Phe691Leu)", "Functionally normal"),
+            _clinmave_row("NM_004119.3(FLT3):c.2073T>A (p.Phe691Leu)", "Gain-of-function"),
+        ],
+    )
+    assert functional_evidence["evidenceCode"] == "SBS2"
+    assert functional_evidence["matchedData"]["matchType"] == "exact"
+    assert functional_evidence["matchedData"]["matchingRowCount"] == 1
+
+
+def test_functional_protein_fallback_conflicting_rows_score_zero(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    functional_evidence = _functional_with_clinmave_rows(
+        monkeypatch,
+        tmp_path,
+        [
+            _clinmave_row("NM_004119.3(FLT3):c.2073T>A (p.Phe691Leu)", "Gain-of-function", "dataset0001"),
+            _clinmave_row("NM_004119.3(FLT3):c.2071_2073delinsCTA (p.Phe691Leu)", "Functionally normal", "dataset0002"),
+        ],
+    )
+    assert functional_evidence["status"] == "applied"
+    assert functional_evidence["score"] == 0
+    assert functional_evidence["matchedData"]["matchType"] == "protein"
+    assert "protein change p.Phe691Leu" in functional_evidence["evidenceStatement"]
+
+
+def test_functional_protein_fallback_requires_same_transcript_and_missense(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    other_transcript = _functional_with_clinmave_rows(
+        monkeypatch,
+        tmp_path,
+        [_clinmave_row("NM_999999.1(FLT3):c.2073T>A (p.Phe691Leu)", "Gain-of-function")],
+    )
+    assert other_transcript["status"] == "not_available"
+    assert other_transcript["matchedData"]["proteinChangeChecked"] == "p.Phe691Leu"
+
+    synonymous_record = {**VEP_SAMPLE_RECORD, "most_severe_consequence": "synonymous_variant"}
+    (tmp_path / "clinmave").rename(tmp_path / "clinmave_old")
+    synonymous = _functional_with_clinmave_rows(
+        monkeypatch,
+        tmp_path,
+        [_clinmave_row("NM_004119.3(FLT3):c.2073T>A (p.Phe691Leu)", "Gain-of-function")],
+        vep_record=synonymous_record,
+    )
+    assert synonymous["status"] == "not_available"
+    assert synonymous["matchedData"]["proteinChangeChecked"] is None
+
+
 def test_functional_gata3_requires_tumor_type(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     clinmave_dir = tmp_path / "clinmave"
     clinmave_dir.mkdir()
-    (clinmave_dir / "variants.GATA3.csv").write_text(
+    _write_gzip_text(clinmave_dir / "variants.GATA3.csv.gz",
         '"Identifier","Chrom","Position","Ref/Alt","Gene name","Score","Dataset ID","Molecular consequence","Functional description","Phenotype","Cross-assay hits","Functional classification","ClinVar information","Population frequency","TCGA summary","MAVE technique","Mutagenesis strategy","Publication"\n'  # noqa: E501
         '"NM_001002295.2(GATA3):c.1A>G (p.Met1Val)","chr10","8045419","A/G","GATA3","1.0","dataset0001","Missense","Activating effect in model system","example phenotype","1","Gain-of-function","","","NA","Deep Mutational Scanning","Saturation mutagenesis","12345678"\n',  # noqa: E501
         encoding="utf-8",
@@ -1170,6 +1382,17 @@ def test_functional_gata3_requires_tumor_type(monkeypatch: pytest.MonkeyPatch, t
     assert functional_with_tumor["evidenceCode"] == "OS2"
 
 
+def test_gene_roles_come_from_oncokb_cancer_gene_list() -> None:
+    # Gene Type in data/OncoKB_CancerGeneList.tsv
+    assert gene_roles.classify_base_gene_role("XRCC2") == gene_roles.GENE_ROLE_TSG  # no role in the v1 dictionary
+    assert gene_roles.classify_base_gene_role("KRAS") == gene_roles.GENE_ROLE_ONCOGENE
+    assert gene_roles.classify_base_gene_role("GATA3") == gene_roles.GENE_ROLE_BOTH
+    assert gene_roles.classify_base_gene_role("ACTB") == gene_roles.GENE_ROLE_NEITHER  # INSUFFICIENT_EVIDENCE
+    assert gene_roles.classify_base_gene_role("NOT_A_GENE") == gene_roles.GENE_ROLE_NEITHER
+    assert gene_roles.resolve_gene_role("GATA3", "Hodgkin Lymphoma") == gene_roles.GENE_ROLE_ONCOGENE
+    assert gene_roles.resolve_gene_role("GATA3", None) is None
+
+
 def test_predictive_gata3_uses_tumor_type_for_ovs1(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1284,8 +1507,15 @@ def test_predictive_gata3_uses_tumor_type_for_ovs1(
     predictive_without_tumor = response_without_tumor.json()["oncogenicityEvidence"][
         "predictive"
     ]
-    assert predictive_without_tumor["status"] == "not_available"
-    assert "requires tumor type" in predictive_without_tumor["evidenceStatement"]
+    # Dual-role policy: without a tumor type, a null variant counts toward OVS1.
+    assert predictive_without_tumor["status"] == "applied"
+    assert predictive_without_tumor["evidenceCode"] == "OVS1"
+    assert predictive_without_tumor["score"] == 8
+    assert predictive_without_tumor["evidenceStatement"] == (
+        "start_lost variant in GATA3, a gene with both oncogene and tumor suppressor roles; "
+        "loss of function acts through its tumor suppressor role."
+    )
+    assert predictive_without_tumor["matchedData"]["ovs1RoleBasis"] == "dual_role_policy"
 
     predictive_tsg = response_tsg.json()["oncogenicityEvidence"]["predictive"]
     assert predictive_tsg["status"] == "applied"
@@ -1309,7 +1539,7 @@ def test_functional_conflicting_clinmave_rows_return_applied_zero(
 ) -> None:
     clinmave_dir = tmp_path / "clinmave"
     clinmave_dir.mkdir()
-    (clinmave_dir / "variants.ATM.csv").write_text(
+    _write_gzip_text(clinmave_dir / "variants.ATM.csv.gz",
         '"Identifier","Chrom","Position","Ref/Alt","Gene name","Score","Dataset ID","Molecular consequence","Functional description","Phenotype","Cross-assay hits","Functional classification","ClinVar information","Population frequency","TCGA summary","MAVE technique","Mutagenesis strategy","Publication"\n'  # noqa: E501
         '"NM_000051.4(ATM):c.797G>A (p.Trp266Ter)","chr11","108244922","G/A","ATM","-1.0","dataset0001","Nonsense","Reduced ATM activity","ATM phenotype","5","Loss-of-function","","","NA","CRISPR-Based Genome Editing","Base editing","12345678"\n'  # noqa: E501
         '"NM_000051.4(ATM):c.797G>A (p.Trp266Ter)","chr11","108244922","G/A","ATM","0.5","dataset0002","Nonsense","Neutral ATM activity","ATM phenotype","5","Functionally normal","","","NA","CRISPR-Based Genome Editing","Base editing","12345678"\n',  # noqa: E501
@@ -1657,6 +1887,170 @@ def test_predictive_os1_matches_exact_protein_alias(monkeypatch: pytest.MonkeyPa
     )
     assert predictive_evidence["matchedData"]["matchedVariationId"] == "40364"
     assert predictive_evidence["matchedData"]["proteinChangeOneLetter"] == "G464V"
+
+
+def _civic_assertion(variant: str, aid: str = "AID900", status: str = "SUBMITTED", caid: str = "") -> "civic_assertions.CivicAssertion":
+    return civic_assertions.CivicAssertion(
+        assertion_id=aid,
+        status=status,
+        significance="ONCOGENIC",
+        disease="Acute Myeloid Leukemia",
+        gene="FLT3",
+        variant=variant,
+        caid=caid,
+    )
+
+
+def _predictive_with_civic(monkeypatch: pytest.MonkeyPatch, index) -> dict:
+    monkeypatch.setattr(civic_assertions, "load_civic_index", lambda: index)
+    body = client.get("/summarizeEvidence", params={"variant": "NM_004119.3:c.2073T>G"}).json()
+    return body["oncogenicityEvidence"]["predictive"]
+
+
+def _predictive_with_clinvar(monkeypatch: pytest.MonkeyPatch, summaries: dict) -> dict:
+    monkeypatch.setattr(predictive, "search_clinvar_variation_ids", lambda query, retmax=100: list(summaries))
+    monkeypatch.setattr(predictive, "fetch_clinvar_summaries", lambda variation_ids: summaries)
+    body = client.get("/summarizeEvidence", params={"variant": "NM_004119.3:c.2073T>G"}).json()
+    return body["oncogenicityEvidence"]["predictive"]
+
+
+def test_clinvar_os1_ignores_aliases_from_other_isoforms(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The alias list contains F691L, but the record's own (title) change is at another position.
+    predictive_evidence = _predictive_with_clinvar(
+        monkeypatch,
+        {
+            "1": {
+                "protein_change": "F691L, F850L",
+                "oncogenicity_classification": {"description": "Oncogenic"},
+                "title": "NM_004119.3(FLT3):c.2550T>G (p.Phe850Leu)",
+            }
+        },
+    )
+    assert predictive_evidence["evidenceCode"] is None
+
+
+def test_clinvar_om4_requires_missense_candidate_at_same_residue(monkeypatch: pytest.MonkeyPatch) -> None:
+    nonsense = {
+        "1": {
+            "protein_change": "F691*",
+            "oncogenicity_classification": {"description": "Oncogenic"},
+            "title": "NM_004119.3(FLT3):c.2073T>A (p.Phe691Ter)",
+        }
+    }
+    assert _predictive_with_clinvar(monkeypatch, nonsense)["evidenceCode"] is None
+
+    missense = {
+        "2": {
+            "protein_change": "F691I",
+            "oncogenicity_classification": {"description": "Likely oncogenic"},
+            "title": "NM_004119.3(FLT3):c.2071T>A (p.Phe691Ile)",
+        }
+    }
+    predictive_evidence = _predictive_with_clinvar(monkeypatch, missense)
+    assert predictive_evidence["evidenceCode"] == "OM4"
+    assert predictive_evidence["matchedData"]["matchedProteinChange"] == "F691I"
+
+
+def test_os1_from_civic_assertion_on_same_protein_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    assertion = _civic_assertion("F691L")
+    index = civic_assertions.CivicIndex(by_caid={}, by_change={("FLT3", "F691L"): (assertion,)}, by_residue={})
+    predictive_evidence = _predictive_with_civic(monkeypatch, index)
+    assert predictive_evidence["evidenceCode"] == "OS1"
+    assert predictive_evidence["score"] == 4
+    assert predictive_evidence["matchedData"]["establishedBy"] == ["CIViC"]
+    assert predictive_evidence["matchedData"]["civicAssertions"][0] == {
+        "assertionId": "AID900",
+        "status": "Submitted",
+        "significance": "Oncogenic",
+        "disease": "Acute Myeloid Leukemia",
+        "gene": "FLT3",
+        "variant": "F691L",
+        "caid": "",
+        "matchedBy": "protein_change",
+    }
+    assert predictive_evidence["evidenceStatement"] == (
+        "Same amino acid change as a variant established as oncogenic by a CIViC "
+        "oncogenicity assertion (AID900, Submitted)."
+    )
+
+
+def test_os1_from_civic_assertion_matched_by_caid(monkeypatch: pytest.MonkeyPatch) -> None:
+    assertion = _civic_assertion("Phe691Leu (alternate name)", caid="CA16602564")
+    index = civic_assertions.CivicIndex(by_caid={"CA16602564": (assertion,)}, by_change={}, by_residue={})
+    predictive_evidence = _predictive_with_civic(monkeypatch, index)
+    assert predictive_evidence["evidenceCode"] == "OS1"
+    assert predictive_evidence["matchedData"]["civicAssertions"][0]["matchedBy"] == "caid"
+
+
+def test_os1_records_both_clinvar_and_civic(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(predictive, "search_clinvar_variation_ids", lambda query, retmax=100: ["1"])
+    monkeypatch.setattr(
+        predictive,
+        "fetch_clinvar_summaries",
+        lambda variation_ids: {
+            "1": {
+                "protein_change": "F691L",
+                "oncogenicity_classification": {"description": "Oncogenic"},
+                "title": "NM_004119.3(FLT3):c.2073T>G (p.Phe691Leu)",
+            }
+        },
+    )
+    assertion = _civic_assertion("F691L", status="ACCEPTED")
+    index = civic_assertions.CivicIndex(by_caid={}, by_change={("FLT3", "F691L"): (assertion,)}, by_residue={})
+    predictive_evidence = _predictive_with_civic(monkeypatch, index)
+    assert predictive_evidence["evidenceCode"] == "OS1"
+    assert predictive_evidence["matchedData"]["establishedBy"] == ["ClinVar", "CIViC"]
+    assert predictive_evidence["matchedData"]["matchedVariationId"] == "1"
+    assert predictive_evidence["evidenceStatement"].endswith("(AID900, Accepted).")
+
+
+def test_os1_from_civic_applies_even_when_clinvar_lookup_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing_search(query, retmax=100):
+        raise predictive.ClinVarLookupError("down")
+
+    monkeypatch.setattr(predictive, "search_clinvar_variation_ids", failing_search)
+    assertion = _civic_assertion("F691L")
+    index = civic_assertions.CivicIndex(by_caid={}, by_change={("FLT3", "F691L"): (assertion,)}, by_residue={})
+    predictive_evidence = _predictive_with_civic(monkeypatch, index)
+    assert predictive_evidence["evidenceCode"] == "OS1"
+    assert "os1LookupFailed" not in predictive_evidence["matchedData"]
+
+
+def test_om4_from_civic_assertion_at_same_residue(monkeypatch: pytest.MonkeyPatch) -> None:
+    other_change = _civic_assertion("F691I", aid="AID901")
+    index = civic_assertions.CivicIndex(by_caid={}, by_change={("FLT3", "F691I"): (other_change,)}, by_residue={("FLT3", "F691"): (other_change,)})
+    predictive_evidence = _predictive_with_civic(monkeypatch, index)
+    assert predictive_evidence["evidenceCode"] == "OM4"
+    assert predictive_evidence["score"] == 2
+    assert predictive_evidence["matchedData"]["establishedBy"] == ["CIViC"]
+    assert predictive_evidence["matchedData"]["civicAssertions"][0]["variant"] == "F691I"
+    assert predictive_evidence["evidenceStatement"] == (
+        "Missense variant at an amino acid residue where a different missense variant is established "
+        "as oncogenic by a CIViC oncogenicity assertion (AID901, Submitted)."
+    )
+
+
+def test_civic_index_keeps_only_oncogenic_single_gene_variants(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    header = "assertionId\tstatus\tsignificance\tdirection\tdisease\tmolecularProfile\tvariantCount\tvariantType\tgene\tvariant\tcaid\n"
+    rows = [
+        "AID1\tACCEPTED\tONCOGENIC\tSUPPORTS\tAML\tFLT3 D835Y\t1\tGeneVariant\tFLT3\tD835Y\tCA1\n",
+        "AID2\tSUBMITTED\tLIKELY_ONCOGENIC\tSUPPORTS\tAML\tFLT3 N841I\t1\tGeneVariant\tFLT3\tN841I\t\n",
+        "AID3\tACCEPTED\tBENIGN\tSUPPORTS\tCancer\tFLT3 X\t1\tGeneVariant\tFLT3\tD835A\tCA3\n",
+        "AID4\tACCEPTED\tONCOGENIC\tSUPPORTS\tCancer\tLMNA::NTRK1\t1\tFusionVariant\tNTRK1\tFusion\t\n",
+        "AID5\tACCEPTED\tONCOGENIC\tSUPPORTS\tCancer\tA and B\t2\tGeneVariant\tKRAS\tG12D\tCA5\n",
+        "AID6\tACCEPTED\tONCOGENIC\tSUPPORTS\tCancer\tRET del\t1\tGeneVariant\tRET\tE632_L633del\tCA6\n",
+    ]
+    path = tmp_path / "assertions.tsv"
+    path.write_text(header + "".join(rows), encoding="utf-8")
+    monkeypatch.setattr(civic_assertions, "CIVIC_ASSERTIONS_PATH", path)
+    REAL_LOAD_CIVIC_INDEX.cache_clear()
+    try:
+        index = REAL_LOAD_CIVIC_INDEX()
+    finally:
+        REAL_LOAD_CIVIC_INDEX.cache_clear()
+    assert set(index.by_change) == {("FLT3", "D835Y"), ("FLT3", "N841I")}
+    assert set(index.by_caid) == {"CA1", "CA6"}  # indel indexed by CAID only
+    assert set(index.by_residue) == {("FLT3", "D835"), ("FLT3", "N841")}
 
 
 def test_predictive_os1_rejects_same_residue_different_protein_change(
@@ -2112,9 +2506,125 @@ def test_predictive_sbp2_applies_for_low_phylo_p_synonymous_variant() -> None:
     assert predictive_evidence["score"] == -1
     assert predictive_evidence["evidenceCode"] == "SBP2"
     assert predictive_evidence["evidenceStatement"] == (
-        "Synonymous variant with low conservation scores in FLT3."
+        "Synonymous variant with low conservation scores in FLT3 (SpliceAI unavailable; splicing impact not assessed)."
     )
     assert predictive_evidence["matchedData"]["phyloP100wayVertebrate"] == 1.2
+    assert predictive_evidence["matchedData"]["sbp2SplicingCheck"] == "spliceai_unavailable"
+
+
+def _summarize_with_vep_record(record: dict, variant: str = "NM_004119.3:c.2073T>C") -> dict:
+    monkeypatch_context = pytest.MonkeyPatch()
+    monkeypatch_context.setattr(variant_annotator, "fetch_vep_annotation_record", lambda normalized_variant: record)
+    try:
+        response = client.get("/summarizeEvidence", params={"variant": variant})
+    finally:
+        monkeypatch_context.undo()
+    assert response.status_code == 200
+    return response.json()
+
+
+def _vep_record_with(transcript_overrides: dict, consequence: str = "missense_variant") -> dict:
+    return {
+        **VEP_SAMPLE_RECORD,
+        "most_severe_consequence": consequence,
+        "transcript_consequences": [
+            {**VEP_SAMPLE_RECORD["transcript_consequences"][0], "consequence_terms": [consequence], **transcript_overrides}
+        ],
+    }
+
+
+def _spliceai(max_score: float) -> dict:
+    return {"DS_AG": 0.0, "DS_AL": 0.01, "DS_DG": 0.0, "DS_DL": max_score, "DP_AG": 1, "DP_AL": 2, "DP_DG": 3, "DP_DL": 4, "SYMBOL": "FLT3"}
+
+
+SYNONYMOUS_OVERRIDES = {"hgvsp": "NP_004110.2:p.Phe691=", "phylop100way_vertebrate": 1.2, "cadd_phred": 10.1, "cadd_raw": 0.1}
+
+
+def test_spliceai_scores_are_extracted_into_computational_annotation() -> None:
+    record = _vep_record_with({"spliceai": _spliceai(0.58)})
+    monkeypatch_context = pytest.MonkeyPatch()
+    monkeypatch_context.setattr(variant_annotator, "fetch_vep_annotation_record", lambda normalized_variant: record)
+    try:
+        body = client.get("/annotateVariant", params={"variant": "NM_004119.3:c.2073T>G"}).json()
+    finally:
+        monkeypatch_context.undo()
+    assert body["computationalAnnotation"]["spliceAi"] == {
+        "dsAg": 0.0,
+        "dsAl": 0.01,
+        "dsDg": 0.0,
+        "dsDl": 0.58,
+        "maxDeltaScore": 0.58,
+    }
+
+
+def test_sbp2_applies_when_spliceai_predicts_no_splicing_impact() -> None:
+    body = _summarize_with_vep_record(
+        _vep_record_with({**SYNONYMOUS_OVERRIDES, "spliceai": _spliceai(0.05)}, "synonymous_variant")
+    )
+    predictive = body["oncogenicityEvidence"]["predictive"]
+    assert predictive["evidenceCode"] == "SBP2"
+    assert predictive["score"] == -1
+    assert predictive["evidenceStatement"] == (
+        "Synonymous variant with low conservation scores and no predicted splicing impact in FLT3 "
+        "(SpliceAI max delta score 0.05)."
+    )
+    assert predictive["matchedData"]["sbp2SplicingCheck"] == "no_predicted_impact"
+
+
+def test_sbp2_blocked_when_spliceai_exceeds_no_impact_threshold() -> None:
+    body = _summarize_with_vep_record(
+        _vep_record_with({**SYNONYMOUS_OVERRIDES, "spliceai": _spliceai(0.15)}, "synonymous_variant")
+    )
+    predictive = body["oncogenicityEvidence"]["predictive"]
+    assert predictive["evidenceCode"] is None
+    assert predictive["score"] == 0
+    assert predictive["matchedData"]["sbp2SplicingCheck"] == "predicted_impact"
+    assert predictive["matchedData"]["spliceAiMaxDeltaScore"] == 0.15
+    # 0.15 is between the thresholds: neither SBP2 nor the OP1 splicing line.
+    assert body["oncogenicityEvidence"]["computational"]["evidenceCode"] is None
+
+
+def test_op1_applies_from_spliceai_when_cadd_is_low() -> None:
+    body = _summarize_with_vep_record(
+        _vep_record_with({**SYNONYMOUS_OVERRIDES, "spliceai": _spliceai(0.20)}, "synonymous_variant")
+    )
+    computational = body["oncogenicityEvidence"]["computational"]
+    assert computational["evidenceCode"] == "OP1"
+    assert computational["score"] == 1
+    assert computational["matchedData"]["op1Lines"] == ["SpliceAI"]
+    assert computational["evidenceStatement"] == (
+        "SpliceAI predicts a splicing effect for this variant "
+        "(max delta score 0.20; CADD PHRED 10.1; most severe consequence synonymous_variant)."
+    )
+
+
+def test_op1_records_both_lines_and_prevents_sbp1() -> None:
+    body = _summarize_with_vep_record(
+        _vep_record_with({"spliceai": _spliceai(0.9)}), variant="NM_004119.3:c.2073T>G"
+    )
+    computational = body["oncogenicityEvidence"]["computational"]
+    assert computational["evidenceCode"] == "OP1"
+    assert computational["matchedData"]["op1Lines"] == ["CADD", "SpliceAI"]
+
+    low_cadd_benign = _summarize_with_vep_record(
+        _vep_record_with({"cadd_phred": 5.0, "fathmm-xf_coding_pred": "N", "spliceai": _spliceai(0.5)}),
+        variant="NM_004119.3:c.2073T>G",
+    )
+    computational = low_cadd_benign["oncogenicityEvidence"]["computational"]
+    assert computational["evidenceCode"] == "OP1"
+    assert computational["matchedData"]["op1Lines"] == ["SpliceAI"]
+
+
+def test_op1_from_spliceai_applies_even_without_cadd() -> None:
+    overrides = {"spliceai": _spliceai(0.3)}
+    record = _vep_record_with(overrides)
+    for row in record["transcript_consequences"]:
+        row.pop("cadd_phred", None)
+        row.pop("cadd_raw", None)
+    body = _summarize_with_vep_record(record, variant="NM_004119.3:c.2073T>G")
+    computational = body["oncogenicityEvidence"]["computational"]
+    assert computational["evidenceCode"] == "OP1"
+    assert computational["evidenceStatement"].endswith("CADD unavailable; most severe consequence missense_variant).")
 
 
 def test_predict_single_returns_hotspot_component_when_hotspot_matches() -> None:
@@ -2140,6 +2650,91 @@ def test_predict_single_returns_hotspot_component_when_hotspot_matches() -> None
         "Located in Cancer Hotspots with at least 50 observed mutations (75) "
         "and at least 10 occurrences of the same protein event (12)."
     )
+
+
+def _hotspots_evidence(monkeypatch: pytest.MonkeyPatch, hotspot_index, supplement) -> dict:
+    monkeypatch.setattr(hotspots, "_get_hotspot_index", lambda: hotspot_index)
+    monkeypatch.setattr(hotspots, "_get_supplement_index", lambda: supplement)
+    body = client.get("/summarizeEvidence", params={"variant": "NM_004119.3:c.2073T>G"}).json()
+    return body["oncogenicityEvidence"]["hotspots"]
+
+
+def test_hotspot_supplement_alone_supplies_os3(monkeypatch: pytest.MonkeyPatch) -> None:
+    supplement = hotspots.SupplementIndex(
+        change_patients={("FLT3", "F691L"): 28}, residue_patients={("FLT3", "F691"): 66}
+    )
+    evidence = _hotspots_evidence(monkeypatch, EMPTY_HOTSPOT_INDEX, supplement)
+    assert evidence["evidenceCode"] == "OS3"
+    assert evidence["matchedData"]["countSources"] == {
+        "residue": "cBioPortal supplement",
+        "change": "cBioPortal supplement",
+    }
+    assert evidence["evidenceStatement"] == (
+        "Located in a cancer hotspot with at least 50 observed mutations at the residue "
+        "(66, cBioPortal supplement) and at least 10 occurrences of the same protein event (28, cBioPortal supplement)."
+    )
+
+
+def test_hotspot_counts_take_the_higher_source_per_residue_and_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Cancer Hotspots alone: residue 75, change 3 -> OP3. Supplement raises the change count to 12 -> OS3.
+    weak_change_index = hotspots.HotspotIndex(
+        snv_by_gene={
+            "FLT3": (
+                hotspots.SnpHotspotRecord(
+                    gene="FLT3", position=691, ref_amino_acid="F", alt_amino_acid="L", mutation_count=75, variant_count=3
+                ),
+            )
+        },
+        indel_by_gene={},
+    )
+    supplement = hotspots.SupplementIndex(
+        change_patients={("FLT3", "F691L"): 12}, residue_patients={("FLT3", "F691"): 20}
+    )
+    evidence = _hotspots_evidence(monkeypatch, weak_change_index, supplement)
+    assert evidence["evidenceCode"] == "OS3"
+    assert evidence["matchedData"]["mutationCount"] == 75
+    assert evidence["matchedData"]["variantCount"] == 12
+    assert evidence["matchedData"]["countSources"] == {"residue": "Cancer Hotspots", "change": "cBioPortal supplement"}
+
+
+def test_hotspot_supplement_never_supplies_op3(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Only a residue count for a different change: no evidence from the supplement.
+    supplement = hotspots.SupplementIndex(change_patients={("FLT3", "F691S"): 40}, residue_patients={("FLT3", "F691"): 60})
+    evidence = _hotspots_evidence(monkeypatch, EMPTY_HOTSPOT_INDEX, supplement)
+    assert evidence["evidenceCode"] is None
+    assert evidence["score"] == 0
+
+
+def test_hotspot_cancer_hotspots_only_keeps_v1_statement(monkeypatch: pytest.MonkeyPatch) -> None:
+    evidence = _hotspots_evidence(monkeypatch, FAKE_HOTSPOT_INDEX, hotspots.EMPTY_SUPPLEMENT_INDEX)
+    assert evidence["evidenceCode"] == "OS3"
+    assert evidence["evidenceStatement"].startswith("Located in Cancer Hotspots with at least 50 observed mutations (75)")
+
+
+def test_noncoding_hotspot_matches_genomic_hgvs_without_gene_symbol(monkeypatch: pytest.MonkeyPatch) -> None:
+    record = hotspots.NonCodingHotspotRecord(
+        gene="TERT",
+        region="promoter",
+        genomic_hgvs_grch38="NC_000013.11:g.28027222A>C",  # the stubbed variant's GRCh38 HGVS
+        transcript_hgvs="NM_198253.3:c.-124C>T",
+        common_name="C228T",
+        position_total_samples=995,
+        same_change_samples=965,
+        source="test",
+    )
+    monkeypatch.setattr(hotspots, "_get_noncoding_index", lambda: {record.genomic_hgvs_grch38: record})
+    evidence = client.get("/summarizeEvidence", params={"variant": "NM_004119.3:c.2073T>G"}).json()[
+        "oncogenicityEvidence"
+    ]["hotspots"]
+    assert evidence["evidenceCode"] == "OS3"
+    assert evidence["matchedData"]["gene"] == "TERT"
+    assert evidence["matchedData"]["commonName"] == "C228T"
+
+
+def test_noncoding_table_rows_build_clingen_style_hgvs() -> None:
+    assert hotspots._grch38_genomic_hgvs("chr5", "1295113", "G", "A") == "NC_000005.10:g.1295113G>A"
+    assert hotspots._grch38_genomic_hgvs("chr5", "1295127", "GG", "AA") == "NC_000005.10:g.1295127_1295128delinsAA"
+    assert hotspots._grch38_genomic_hgvs("chr5", "1295127", "G", "AA") is None
 
 
 def test_summarize_evidence_returns_hotspot_match_data_when_present() -> None:
@@ -2689,6 +3284,14 @@ def test_summarize_evidence_reports_prediction_unavailable_when_vep_fails() -> N
                     "NC_000013.11:g.28027222A>C",
                     "NM_004119.3:c.2073T>G",
                 ],
+                [
+                    AnnotationQueryFailure(
+                        query="NC_000013.11:g.28027222A>C",
+                        cause="HTTP 429 after 4 attempts",
+                        httpStatus=429,
+                        attempts=4,
+                    )
+                ],
             )
         ),
     )
@@ -2708,6 +3311,14 @@ def test_summarize_evidence_reports_prediction_unavailable_when_vep_fails() -> N
     assert body["predictionStatement"] == (
         "Overall oncogenicity prediction could not be determined because variant annotation failed."
     )
+    assert body["annotationError"]["failures"] == [
+        {
+            "query": "NC_000013.11:g.28027222A>C",
+            "cause": "HTTP 429 after 4 attempts",
+            "httpStatus": 429,
+            "attempts": 4,
+        }
+    ]
 
 
 def test_annotate_single_returns_failed_annotation_payload_when_vep_fails() -> None:

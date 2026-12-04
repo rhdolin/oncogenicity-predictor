@@ -19,12 +19,16 @@ from app.models.prediction import (
     OncogenicityObservationBundle,
     OncogenicityPredictionSummary,
 )
+from app.version import ALGORITHM_CODE, ALGORITHM_NAME, ALGORITHM_VERSION, REPOSITORY_URL
 
 
 TEMP_CODE_SYSTEM = "https://oncogenicity-predictor.example/fhir/CodeSystem/temp-codes"
 DATA_ABSENT_REASON_SYSTEM = "http://terminology.hl7.org/CodeSystem/data-absent-reason"
 SUBMITTED_VARIANT_EXTENSION_URL = (
     "https://oncogenicity-predictor.example/fhir/StructureDefinition/submitted-variant"
+)
+TUMOR_TYPE_EXTENSION_URL = (
+    "https://oncogenicity-predictor.example/fhir/StructureDefinition/tumor-type"
 )
 PROTOTYPE_DISCLAIMER = (
     "This oncogenicity predictor is a rapid prototyping implementation intended to support experimentation. "
@@ -33,9 +37,22 @@ PROTOTYPE_DISCLAIMER = (
     "This algorithm is not fit for actual clinical use and must not be used "
     "for patient care or clinical decision-making."
 )
-OBSERVATION_METHOD_TEXT = (
-    "OncogenicityPredictor v1 (https://github.com/rhdolin/oncogenicity-predictor)"
-)
+OBSERVATION_METHOD_TEXT = f"{ALGORITHM_NAME} v{ALGORITHM_VERSION} ({REPOSITORY_URL})"
+
+
+def _build_method() -> CodeableConcept:
+    """Observation.method: clients read the version from coding[0].version, not from the text."""
+    return CodeableConcept(
+        coding=[
+            Coding(
+                system=TEMP_CODE_SYSTEM,
+                code=ALGORITHM_CODE,
+                display=ALGORITHM_NAME,
+                version=ALGORITHM_VERSION,
+            )
+        ],
+        text=OBSERVATION_METHOD_TEXT,
+    )
 
 
 def _build_concept(
@@ -109,6 +126,14 @@ def _build_scored_components(
     return components
 
 
+def _build_extensions(summary: OncogenicityPredictionSummary, submitted_variant: str) -> list[Extension]:
+    """Submitted variant always; tumor type only when one was supplied."""
+    extensions = [Extension(url=SUBMITTED_VARIANT_EXTENSION_URL, valueString=submitted_variant)]
+    if summary.tumorType is not None:
+        extensions.append(Extension(url=TUMOR_TYPE_EXTENSION_URL, valueString=summary.tumorType))
+    return extensions
+
+
 def build_oncogenicity_observation(
     summary: OncogenicityPredictionSummary,
     submitted_variant: str,
@@ -134,15 +159,10 @@ def build_oncogenicity_observation(
             display="Oncogenicity prediction",
             text="Oncogenicity prediction",
         ),
-        method=_build_concept(text=OBSERVATION_METHOD_TEXT),
+        method=_build_method(),
         valueInteger=summary.overallScore,
         interpretation=interpretation,
-        extension=[
-            Extension(
-                url=SUBMITTED_VARIANT_EXTENSION_URL,
-                valueString=submitted_variant,
-            )
-        ],
+        extension=_build_extensions(summary, submitted_variant),
         note=[Annotation(text=PROTOTYPE_DISCLAIMER)],
         component=_build_scored_components(summary),
     )

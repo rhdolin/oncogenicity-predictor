@@ -4,7 +4,7 @@
 
 The local evaluation workflow compares the current FHIR prediction output against a curated reference set.
 
-For v1, evaluation is intentionally based on the final surfaced FHIR criteria, overall score, and overall classification rather than on the full internal reasoning state. The full internal summary is still preserved in the output table for deep-dive review.
+Evaluation is intentionally based on the final surfaced FHIR criteria, overall score, and overall classification rather than on the full internal reasoning state. The full internal summary is still preserved in the output table for deep-dive review.
 
 ## Input Files
 
@@ -43,11 +43,35 @@ python evaluation/runEvaluation.py
 
 The runner:
 
-1. Loads `evaluation/variantLists/variantList.csv`.
+1. Loads `evaluation/variantLists/variantList.csv` (or the file given with `--reference-set`, optionally filtered with `--source`).
 2. Runs the local normalization, annotation, evidence, scoring, and FHIR projection pipeline for each row.
 3. Stores the exact `/summarizeEvidence`-style JSON payload in the `evidenceSummary` column.
 4. Flattens the final FHIR Observation into one row per input variant.
-5. Overwrites the stable output files in `evaluation/output/`.
+5. Writes the output files to `evaluation/output/` (or `--output-dir`), overwriting files of the same name.
+6. Writes `evaluation-metadata.json` with the algorithm version, run date, reference set, source filter, row count, number of unavailable predictions, and curated-data snapshot dates.
+
+Options:
+
+- `--reference-set PATH`: reference list (default `evaluation/variantLists/variantList.csv`)
+- `--source VALUE`: keep only rows whose `source` column equals `VALUE`; the aliases `ClinVar` and `Horak` (the PMC9081216 URL) are accepted
+- `--output-dir PATH`: output folder (default `evaluation/output/`)
+- `--label NAME`: adds `-vs-NAME` to every output file name
+
+Per-version outputs: the v1 baseline outputs are the `*-vs-ClinVar`, `*-vs-Horak`, and `*-vs-OncoV1Manual` files directly in `evaluation/output/` (algorithm v1.0.0). v2 outputs go to `evaluation/output/v2/`, produced with:
+
+```bash
+python evaluation/runEvaluation.py --reference-set evaluation/variantLists/variantListMaster.csv --source ClinVar --output-dir evaluation/output/v2 --label ClinVar
+python evaluation/runEvaluation.py --reference-set evaluation/variantLists/variantListMaster.csv --source Horak --output-dir evaluation/output/v2 --label Horak
+python evaluation/runEvaluation.py --output-dir evaluation/output/v2 --label OncoV1Manual
+```
+
+To compare two runs and attribute every changed classification to its cause:
+
+```bash
+python evaluation/compareVersions.py --baseline-dir evaluation/output --candidate-dir evaluation/output/v2 --out evaluation/output/v2/comparison-v1-v2.md
+```
+
+The v2 review is `evaluation/output/v2/evaluation-review-v2.md`.
 
 ## Output Files
 

@@ -6,25 +6,56 @@ lightweight transcript prioritization, and extraction of lean population and
 computational annotations for scoring.
 """
 
+import os
 import re
+import time
 from urllib.parse import quote
 
 import httpx
 
 from ...models.annotated_variant import (
     AnnotationError,
+    AnnotationQueryFailure,
     AnnotatedVariant,
     BasicAnnotation,
     CaddAnnotation,
     ComputationalAnnotation,
     FathmmXfCodingAnnotation,
     PopulationSummary,
+    SpliceAiAnnotation,
     TranscriptConsequence,
 )
 from ...models.normalized_variant import NormalizedVariant
 
 
 VEP_HGVS_URL = "https://rest.ensembl.org/vep/human/hgvs"
+VEP_TIMEOUT_SECONDS = 30.0
+VEP_MAIN_PARAMS = {
+    "content-type": "application/json",
+    # The CADD plugin is enabled with CADD=1 ("true" does not enable it). Its
+    # scores come from the genome-wide CADD files. dbNSFP also emits
+    # cadd_phred/cadd_raw fields; those are never used (see _extract_cadd_annotation).
+    "CADD": "1",
+    # Ensembl REST currently returns invalid_field for explicit hyphenated
+    # FATHMM-XF field requests, but dbNSFP=ALL yields the populated transcript
+    # keys we need.
+    "dbNSFP": "ALL",
+    "hgvs": "1",
+    "refseq": "true",
+    "mane": "1",
+    # SpliceAI delta scores (precomputed set: SNVs, 1-base insertions,
+    # deletions up to 4 bases).
+    "SpliceAI": "1",
+}
+# Decoupled CADD lookup: the CADD plugin alone, nothing that could overwrite its fields.
+VEP_CADD_ONLY_PARAMS = {"content-type": "application/json", "CADD": "1"}
+CADD_SOURCE_PLUGIN = "cadd_plugin"
+CADD_SOURCE_DEDICATED = "cadd_plugin_dedicated_request"
+# Rate limiting (429) and server errors are transient and retried; other
+# statuses (e.g. 400 for an HGVS form VEP cannot parse) fall through to the
+# next query form without retrying.
+VEP_RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+_last_vep_request_started_at = 0.0
 SUBPOPULATION_KEYS = ("afr", "eas", "nfe", "amr", "sas")
 INVALID_PREDICTOR_VALUE = "invalid_field"
 AMINO_ACID_THREE_TO_ONE = {
@@ -55,10 +86,73 @@ AMINO_ACID_THREE_TO_ONE = {
 class VariantAnnotationError(Exception):
     """Raised when VEP annotation fails for every supported query form."""
 
-    def __init__(self, message: str, attempted_queries: list[str]) -> None:
+    def __init__(
+        self,
+        message: str,
+        attempted_queries: list[str],
+        failures: list[AnnotationQueryFailure] | None = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.attempted_queries = attempted_queries
+        self.failures = failures or []
+
+
+def _get_vep_max_retries() -> int:
+    configured_retries = os.getenv("VEP_MAX_RETRIES")
+    if configured_retries is not None:
+        return max(int(configured_retries), 0)
+    return 3
+
+
+def _get_vep_retry_delay_seconds() -> float:
+    configured_delay = os.getenv("VEP_RETRY_DELAY_SECONDS")
+    if configured_delay is not None:
+        return max(float(configured_delay), 0.0)
+    return 1.0
+
+
+def _get_vep_min_request_interval_seconds() -> float:
+    """Optional pacing between VEP requests (off by default; useful for batch runs)."""
+    configured_interval = os.getenv("VEP_MIN_REQUEST_INTERVAL_SECONDS")
+    if configured_interval is not None:
+        return max(float(configured_interval), 0.0)
+    return 0.0
+
+
+def _pace_vep_request() -> None:
+    global _last_vep_request_started_at
+
+    min_interval_seconds = _get_vep_min_request_interval_seconds()
+    now = time.monotonic()
+    if min_interval_seconds > 0:
+        elapsed = now - _last_vep_request_started_at
+        if elapsed < min_interval_seconds:
+            time.sleep(min_interval_seconds - elapsed)
+            now = time.monotonic()
+    _last_vep_request_started_at = now
+
+
+def _get_vep_retry_delay(response: httpx.Response | None, attempt: int) -> float:
+    """Honor Retry-After when present; otherwise back off linearly (same pattern as the ClinVar client)."""
+    if response is not None:
+        retry_after_header = response.headers.get("Retry-After")
+        if retry_after_header is not None:
+            try:
+                return max(float(retry_after_header), 0.0)
+            except ValueError:
+                pass
+    return _get_vep_retry_delay_seconds() * (attempt + 1)
+
+
+def _vep_error_detail(response: httpx.Response) -> str:
+    try:
+        payload = response.json()
+    except ValueError:
+        return ""
+    if isinstance(payload, dict) and isinstance(payload.get("error"), str):
+        return payload["error"].strip()
+    return ""
 
 
 def annotate_variant(normalized_variant: NormalizedVariant) -> AnnotatedVariant:
@@ -73,6 +167,7 @@ def annotate_variant(normalized_variant: NormalizedVariant) -> AnnotatedVariant:
                 source="vep",
                 message=exc.message,
                 attemptedQueries=exc.attempted_queries,
+                failures=exc.failures,
             ),
             basicAnnotation=None,
             computationalAnnotation=None,
@@ -91,53 +186,99 @@ def annotate_variant(normalized_variant: NormalizedVariant) -> AnnotatedVariant:
             population=_extract_population_summary(record),
         ),
         computationalAnnotation=ComputationalAnnotation(
-            cadd=_extract_cadd_annotation(transcript_rows),
+            cadd=_resolve_cadd_annotation(record, transcript_rows),
             phyloP100wayVertebrate=_extract_first_predictor_value(
                 transcript_rows,
                 "phylop100way_vertebrate",
             ),
             fathmmXfCoding=_extract_fathmm_xf_coding_annotation(transcript_rows),
+            spliceAi=_extract_spliceai_annotation(transcript_rows),
         ),
     )
 
 
 def fetch_vep_annotation_record(normalized_variant: NormalizedVariant) -> dict:
-    """Query VEP using the supported HGVS fallbacks and return the first usable record."""
+    """Query VEP using the supported HGVS fallbacks and return the first usable record.
+
+    Each query form is retried on timeouts, network errors, 429, and 5xx, with
+    backoff that honors ``Retry-After`` (``VEP_MAX_RETRIES``,
+    ``VEP_RETRY_DELAY_SECONDS``). Requests can be paced with
+    ``VEP_MIN_REQUEST_INTERVAL_SECONDS``. If every form fails, the raised error
+    records why each one failed.
+    """
     query_candidates = _build_vep_query_candidates(normalized_variant)
+    failures: list[AnnotationQueryFailure] = []
 
     for query_value in query_candidates:
-        encoded_query = quote(query_value, safe="")
+        record, failure = _fetch_vep_record_for_query(query_value)
+        if record is not None:
+            return record
+        if failure is not None:
+            failures.append(failure)
+
+    message = "VEP annotation failed for all supported query forms."
+    if failures:
+        message = message[:-1] + ": " + "; ".join(
+            f"{failure.query}: {failure.cause}" for failure in failures
+        ) + "."
+    raise VariantAnnotationError(message, query_candidates, failures)
+
+
+def _fetch_vep_record_for_query(
+    query_value: str,
+    params: dict[str, str] = VEP_MAIN_PARAMS,
+) -> tuple[dict | None, AnnotationQueryFailure | None]:
+    encoded_query = quote(query_value, safe="")
+    max_retries = _get_vep_max_retries()
+    attempts = 0
+
+    for attempt in range(max_retries + 1):
+        attempts = attempt + 1
+        _pace_vep_request()
         try:
             response = httpx.get(
                 f"{VEP_HGVS_URL}/{encoded_query}",
-                params={
-                    "content-type": "application/json",
-                    "CADD": "true",
-                    # Ensembl REST currently returns invalid_field for explicit
-                    # hyphenated FATHMM-XF field requests, but dbNSFP=ALL yields
-                    # the populated transcript keys we need.
-                    "dbNSFP": "ALL",
-                    "hgvs": "1",
-                    "refseq": "true",
-                    "mane": "1",
-                },
+                params=params,
                 headers={"Accept": "application/json"},
-                timeout=30.0,
+                timeout=VEP_TIMEOUT_SECONDS,
             )
-        except httpx.HTTPError:
+        except httpx.TimeoutException as exc:
+            cause = f"timeout ({type(exc).__name__})"
+            if attempt < max_retries:
+                time.sleep(_get_vep_retry_delay(None, attempt))
+                continue
+            return None, _query_failure(query_value, cause, None, attempts)
+        except httpx.HTTPError as exc:
+            cause = f"network error ({type(exc).__name__})"
+            if attempt < max_retries:
+                time.sleep(_get_vep_retry_delay(None, attempt))
+                continue
+            return None, _query_failure(query_value, cause, None, attempts)
+
+        if response.status_code == 200:
+            try:
+                payload = response.json()
+            except ValueError:
+                return None, _query_failure(query_value, "invalid JSON response", 200, attempts)
+            if isinstance(payload, list) and payload and isinstance(payload[0], dict):
+                return payload[0], None
+            return None, _query_failure(query_value, "empty or unexpected VEP response", 200, attempts)
+
+        if response.status_code in VEP_RETRYABLE_STATUS_CODES and attempt < max_retries:
+            time.sleep(_get_vep_retry_delay(response, attempt))
             continue
 
-        if response.status_code != 200:
-            continue
+        detail = _vep_error_detail(response)
+        cause = f"HTTP {response.status_code}" + (f" ({detail})" if detail else "")
+        return None, _query_failure(query_value, cause, response.status_code, attempts)
 
-        payload = response.json()
-        if isinstance(payload, list) and payload and isinstance(payload[0], dict):
-            return payload[0]
+    return None, _query_failure(query_value, "no attempts made", None, attempts)
 
-    raise VariantAnnotationError(
-        "VEP annotation failed for all supported query forms.",
-        query_candidates,
-    )
+
+def _query_failure(query: str, cause: str, http_status: int | None, attempts: int) -> AnnotationQueryFailure:
+    if attempts > 1:
+        cause = f"{cause} after {attempts} attempts"
+    return AnnotationQueryFailure(query=query, cause=cause, httpStatus=http_status, attempts=attempts)
 
 
 def _build_vep_query_candidates(normalized_variant: NormalizedVariant) -> list[str]:
@@ -320,12 +461,38 @@ def _extract_population_summary(record: dict) -> PopulationSummary:
     )
 
 
-def _extract_cadd_annotation(transcript_rows: list[dict]) -> CaddAnnotation:
-    """Extract the prioritized CADD values from transcript consequence rows."""
-    return CaddAnnotation(
-        phred=_extract_first_predictor_value(transcript_rows, "cadd_phred"),
-        raw=_extract_first_predictor_value(transcript_rows, "cadd_raw"),
-    )
+def _resolve_cadd_annotation(record: dict, transcript_rows: list[dict]) -> CaddAnnotation:
+    """CADD from the VEP CADD plugin only; a dedicated CADD-only request if the main response lacks it."""
+    cadd = _extract_cadd_annotation(transcript_rows, CADD_SOURCE_PLUGIN)
+    if cadd.phred is not None:
+        return cadd
+    query = record.get("input")
+    if not isinstance(query, str) or not query:
+        return CaddAnnotation()
+    return _fetch_dedicated_cadd(query)
+
+
+def _fetch_dedicated_cadd(query: str) -> CaddAnnotation:
+    """Separate request with only the CADD plugin enabled (same retry and pacing rules)."""
+    record, _failure = _fetch_vep_record_for_query(query, VEP_CADD_ONLY_PARAMS)
+    if record is None:
+        return CaddAnnotation()
+    rows = (record.get("transcript_consequences") or []) + (record.get("intergenic_consequences") or [])
+    return _extract_cadd_annotation(rows, CADD_SOURCE_DEDICATED)
+
+
+def _extract_cadd_annotation(transcript_rows: list[dict], source: str) -> CaddAnnotation:
+    """CADD from the first prioritized row carrying plugin output.
+
+    The CADD plugin reports numeric PHRED and raw scores. dbNSFP writes fields
+    with the same names, with ``"."`` for a missing raw score; a row without a
+    numeric raw score is therefore not treated as CADD plugin output.
+    """
+    for row in _iter_prioritized_transcript_rows(transcript_rows):
+        phred, raw = row.get("cadd_phred"), row.get("cadd_raw")
+        if isinstance(phred, (int, float)) and isinstance(raw, (int, float)):
+            return CaddAnnotation(phred=float(phred), raw=float(raw), source=source)
+    return CaddAnnotation()
 
 
 def _extract_fathmm_xf_coding_annotation(transcript_rows: list[dict]) -> FathmmXfCodingAnnotation:
@@ -335,6 +502,23 @@ def _extract_fathmm_xf_coding_annotation(transcript_rows: list[dict]) -> FathmmX
         score=_extract_first_predictor_value(transcript_rows, "fathmm-xf_coding_score"),
         rankscore=_extract_first_predictor_value(transcript_rows, "fathmm-xf_coding_rankscore"),
     )
+
+
+def _extract_spliceai_annotation(transcript_rows: list[dict]) -> SpliceAiAnnotation:
+    """Extract SpliceAI delta scores from the first prioritized row that carries them."""
+    for row in _iter_prioritized_transcript_rows(transcript_rows):
+        spliceai = row.get("spliceai")
+        if not isinstance(spliceai, dict):
+            continue
+        scores = {
+            field: float(spliceai[key]) if isinstance(spliceai.get(key), (int, float)) else None
+            for field, key in (("dsAg", "DS_AG"), ("dsAl", "DS_AL"), ("dsDg", "DS_DG"), ("dsDl", "DS_DL"))
+        }
+        present = [value for value in scores.values() if value is not None]
+        if not present:
+            continue
+        return SpliceAiAnnotation(**scores, maxDeltaScore=max(present))
+    return SpliceAiAnnotation()
 
 
 def _extract_first_predictor_value(transcript_rows: list[dict], key: str) -> float | None:

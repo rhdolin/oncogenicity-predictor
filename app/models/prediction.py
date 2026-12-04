@@ -2,6 +2,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.models.annotated_variant import AnnotationError
+from app.models.tumor_types import TumorType
+
 
 EvidenceStatus = Literal["applied", "suppressed", "not_available"]
 
@@ -28,15 +31,19 @@ class OncogenicityEvidence(BaseModel):
 
 
 class OncogenicityPredictionSummary(BaseModel):
+    algorithmVersion: str | None = None
+    tumorType: TumorType | None = None
     overallScore: int | None = None
     overallClassification: str | None = None
     predictionStatement: str | None = None
     dataAbsentReason: str | None = None
+    annotationError: AnnotationError | None = None
     oncogenicityEvidence: OncogenicityEvidence
 
 
 class Coding(BaseModel):
     system: str | None = None
+    version: str | None = None
     code: str | None = None
     display: str | None = None
 

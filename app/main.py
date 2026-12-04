@@ -8,6 +8,8 @@ processing logic; that behavior lives in the route and service layers.
 from fastapi import FastAPI
 
 from app.api.routes import router as api_router
+from app.services.data_snapshots import get_data_snapshots
+from app.version import ALGORITHM_VERSION
 
 
 app = FastAPI(
@@ -22,13 +24,14 @@ app = FastAPI(
         "transcript (NM_) reference sequence; SPDI input is translated to HGVS "
         "through NCBI Variation Services before normalization. Evidence and prediction endpoints "
         "also support an optional tumorType input for context-dependent rules. "
-        "When VEP annotation fails, the prediction endpoints still return partial observations with "
-        "component-level data absent reasons instead of failing the whole "
-        "request.\n\n"
+        "When VEP annotation fails, the prediction endpoints still return an observation with a "
+        "top-level data absent reason instead of failing the whole request. "
+        "The algorithm version is reported by `/health` and in each Observation's "
+        "`method.coding[0].version`; see CHANGELOG.md in the repository for changes by version.\n\n"
         "Click [here](https://github.com/rhdolin/oncogenicity-predictor) to see the github repo. "
         "Contact [info@Elimu.io](mailto:info@Elimu.io) for comments on this work."
     ),
-    version="0.1.0",
+    version=ALGORITHM_VERSION,
     openapi_tags=[
         {
             "name": "Public Interfaces",
@@ -52,13 +55,14 @@ app.include_router(api_router)
     "/",
     tags=["Service"],
     summary="Service overview",
-    description="Returns a minimal status payload with a link to the interactive API docs.",
+    description="Returns a minimal status payload with the algorithm version and a link to the interactive API docs.",
 )
 def root() -> dict:
     """Return a minimal service overview with a link to the interactive docs."""
     return {
         "service": "oncogenicity-predictor",
         "status": "ok",
+        "algorithmVersion": ALGORITHM_VERSION,
         "docs": "/docs",
     }
 
@@ -67,8 +71,11 @@ def root() -> dict:
     "/health",
     tags=["Service"],
     summary="Health check",
-    description="Returns a lightweight readiness response for uptime checks and Render health probes.",
+    description=(
+        "Returns a lightweight readiness response for uptime checks and Render health probes, "
+        "with the algorithm version and the snapshot date of each curated data source."
+    ),
 )
 def health() -> dict:
     """Return a lightweight readiness response for uptime checks."""
-    return {"status": "ok"}
+    return {"status": "ok", "algorithmVersion": ALGORITHM_VERSION, "dataSnapshots": get_data_snapshots()}

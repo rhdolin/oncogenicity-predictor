@@ -1,0 +1,19 @@
+{
+  "source": "ClinGen CSPEC PM1/OM1 rule text",
+  "sourceUrl": "https://cspec.genome.network/cspec/api/svis",
+  "snapshotDate": "2026-12-04",
+  "maneVersion": "v1.5",
+  "sha256": "ce40481e9a15e5a222be146ce852b4eb3b11177362aba48968e225a99e8518e5",
+  "targetGenes": 860,
+  "rows": 953,
+  "rowStatusCounts": {
+    "clingen_spec_not_released": 15,
+    "missing_boundaries": 23,
+    "no_clingen_spec_found": 808,
+    "ready": 107
+  },
+  "readyGenes": 18,
+  "extractedRangesApplied": 77,
+  "flags": [],
+  "notes": "Built by app/services/utilities/clingen_om1_seed_builder.py. Design: docs/v2-design.md section 5.3."
+}
