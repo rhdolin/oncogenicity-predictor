@@ -136,3 +136,20 @@ def test_cadd_unavailable_when_dedicated_request_has_no_plugin_output(monkeypatc
     )
     cadd = variant_annotator._resolve_cadd_annotation({"input": "q"}, [])
     assert cadd.phred is None and cadd.source is None
+
+
+def test_clinvar_title_protein_change_handles_indels_and_substitutions() -> None:
+    from app.services.evidence.predictive import _find_os1_match, _title_protein_change
+
+    assert _title_protein_change("NM_006218.4(PIK3CA):c.325GAA[1] (p.Glu110del)") == "E110del"
+    assert _title_protein_change("NM_000546.6(TP53):c.1015G>T (p.Glu339Ter)") == "E339*"
+    assert _title_protein_change("NM_000546.6(TP53):c.375+1G>A") is None
+    summaries = {
+        "1": {
+            "title": "NM_006218.4(PIK3CA):c.325GAA[1] (p.Glu110del)",
+            "protein_change": "E110del, E73del",
+            "oncogenicity_classification": {"description": "Likely oncogenic"},
+        }
+    }
+    assert _find_os1_match(summaries, "E110del")["uid"] == "1"
+    assert _find_os1_match(summaries, "E73del") is None  # isoform alias, not the title change

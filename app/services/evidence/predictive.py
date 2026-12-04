@@ -613,11 +613,12 @@ def _extract_three_letter_residue_token(hgvs_3letter: str | None) -> str | None:
     return f"{match.group(1)}{match.group(2)}"
 
 
-TITLE_PROTEIN_CHANGE_RE = re.compile(r"\(p\.([A-Z][a-z]{2})(\d+)([A-Z][a-z]{2}|=)\)\s*$")
+TITLE_PROTEIN_CHANGE_RE = re.compile(r"\(p\.([^()]+)\)\s*$")
+THREE_LETTER_AMINO_ACID_RE = re.compile(r"[A-Z][a-z]{2}")
 
 
 def _title_protein_change(title: object) -> str | None:
-    """One-letter protein change from a ClinVar title, e.g. "...(p.Glu339Ter)" -> "E339*".
+    """One-letter protein change from a ClinVar title, e.g. "...(p.Glu339Ter)" -> "E339*", "(p.Glu110del)" -> "E110del".
 
     ClinVar titles name the record's preferred transcript (normally MANE Select),
     so this is comparable with our MANE protein change. The ``protein_change``
@@ -629,11 +630,11 @@ def _title_protein_change(title: object) -> str | None:
     match = TITLE_PROTEIN_CHANGE_RE.search(title)
     if not match:
         return None
-    ref = AMINO_ACID_THREE_TO_ONE.get(match.group(1))
-    alt = "=" if match.group(3) == "=" else AMINO_ACID_THREE_TO_ONE.get(match.group(3))
-    if ref is None or alt is None:
+    change = match.group(1)
+    unknown = [code for code in THREE_LETTER_AMINO_ACID_RE.findall(change) if code not in AMINO_ACID_THREE_TO_ONE]
+    if unknown:
         return None
-    return f"{ref}{match.group(2)}{alt}"
+    return THREE_LETTER_AMINO_ACID_RE.sub(lambda m: AMINO_ACID_THREE_TO_ONE[m.group(0)], change)
 
 
 def _find_os1_match(summaries: dict[str, dict], query_change: str) -> dict | None:
