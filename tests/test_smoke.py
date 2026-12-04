@@ -206,6 +206,8 @@ def stub_clingen_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(variant_normalizer, "_pace_ncbi_variation_request", lambda: None)
     monkeypatch.setattr(hotspots, "_get_hotspot_index", lambda: EMPTY_HOTSPOT_INDEX)
+    monkeypatch.setattr(hotspots, "_get_supplement_index", lambda: hotspots.EMPTY_SUPPLEMENT_INDEX)
+    monkeypatch.setattr(hotspots, "_get_noncoding_index", lambda: {})
     monkeypatch.setattr(predictive, "search_clinvar_variation_ids", lambda query, retmax=100: [])
     monkeypatch.setattr(predictive, "fetch_clinvar_summaries", lambda variation_ids: {})
     functional._GENE_INDEX_CACHE.clear()
@@ -227,7 +229,15 @@ def test_health_and_openapi_report_algorithm_version() -> None:
     health = client.get("/health").json()
     assert health["status"] == "ok"
     assert health["algorithmVersion"] == ALGORITHM_VERSION
-    assert set(health["dataSnapshots"]) == {"cancerHotspots", "clinmave", "geneRoles", "om1Domains", "op2Rules"}
+    assert set(health["dataSnapshots"]) == {
+        "cancerHotspots",
+        "clinmave",
+        "geneRoles",
+        "hotspotSupplement",
+        "nonCodingHotspots",
+        "om1Domains",
+        "op2Rules",
+    }
     for snapshot in health["dataSnapshots"].values():
         assert snapshot["snapshotDate"]
     assert client.get("/openapi.json").json()["info"]["version"] == ALGORITHM_VERSION
@@ -349,7 +359,7 @@ def test_summarize_evidence_records_data_snapshots_per_lane() -> None:
         "oncogenicityEvidence"
     ]
     expected = {
-        "hotspots": {"cancerHotspots"},
+        "hotspots": {"cancerHotspots", "hotspotSupplement", "nonCodingHotspots"},
         "predictive": {"geneRoles"},
         "om1": {"om1Domains"},
         "op2": {"op2Rules"},
@@ -2470,6 +2480,91 @@ def test_predict_single_returns_hotspot_component_when_hotspot_matches() -> None
         "Located in Cancer Hotspots with at least 50 observed mutations (75) "
         "and at least 10 occurrences of the same protein event (12)."
     )
+
+
+def _hotspots_evidence(monkeypatch: pytest.MonkeyPatch, hotspot_index, supplement) -> dict:
+    monkeypatch.setattr(hotspots, "_get_hotspot_index", lambda: hotspot_index)
+    monkeypatch.setattr(hotspots, "_get_supplement_index", lambda: supplement)
+    body = client.get("/summarizeEvidence", params={"variant": "NM_004119.3:c.2073T>G"}).json()
+    return body["oncogenicityEvidence"]["hotspots"]
+
+
+def test_hotspot_supplement_alone_supplies_os3(monkeypatch: pytest.MonkeyPatch) -> None:
+    supplement = hotspots.SupplementIndex(
+        change_patients={("FLT3", "F691L"): 28}, residue_patients={("FLT3", "F691"): 66}
+    )
+    evidence = _hotspots_evidence(monkeypatch, EMPTY_HOTSPOT_INDEX, supplement)
+    assert evidence["evidenceCode"] == "OS3"
+    assert evidence["matchedData"]["countSources"] == {
+        "residue": "cBioPortal supplement",
+        "change": "cBioPortal supplement",
+    }
+    assert evidence["evidenceStatement"] == (
+        "Located in a cancer hotspot with at least 50 observed mutations at the residue "
+        "(66, cBioPortal supplement) and at least 10 occurrences of the same protein event (28, cBioPortal supplement)."
+    )
+
+
+def test_hotspot_counts_take_the_higher_source_per_residue_and_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Cancer Hotspots alone: residue 75, change 3 -> OP3. Supplement raises the change count to 12 -> OS3.
+    weak_change_index = hotspots.HotspotIndex(
+        snv_by_gene={
+            "FLT3": (
+                hotspots.SnpHotspotRecord(
+                    gene="FLT3", position=691, ref_amino_acid="F", alt_amino_acid="L", mutation_count=75, variant_count=3
+                ),
+            )
+        },
+        indel_by_gene={},
+    )
+    supplement = hotspots.SupplementIndex(
+        change_patients={("FLT3", "F691L"): 12}, residue_patients={("FLT3", "F691"): 20}
+    )
+    evidence = _hotspots_evidence(monkeypatch, weak_change_index, supplement)
+    assert evidence["evidenceCode"] == "OS3"
+    assert evidence["matchedData"]["mutationCount"] == 75
+    assert evidence["matchedData"]["variantCount"] == 12
+    assert evidence["matchedData"]["countSources"] == {"residue": "Cancer Hotspots", "change": "cBioPortal supplement"}
+
+
+def test_hotspot_supplement_never_supplies_op3(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Only a residue count for a different change: no evidence from the supplement.
+    supplement = hotspots.SupplementIndex(change_patients={("FLT3", "F691S"): 40}, residue_patients={("FLT3", "F691"): 60})
+    evidence = _hotspots_evidence(monkeypatch, EMPTY_HOTSPOT_INDEX, supplement)
+    assert evidence["evidenceCode"] is None
+    assert evidence["score"] == 0
+
+
+def test_hotspot_cancer_hotspots_only_keeps_v1_statement(monkeypatch: pytest.MonkeyPatch) -> None:
+    evidence = _hotspots_evidence(monkeypatch, FAKE_HOTSPOT_INDEX, hotspots.EMPTY_SUPPLEMENT_INDEX)
+    assert evidence["evidenceCode"] == "OS3"
+    assert evidence["evidenceStatement"].startswith("Located in Cancer Hotspots with at least 50 observed mutations (75)")
+
+
+def test_noncoding_hotspot_matches_genomic_hgvs_without_gene_symbol(monkeypatch: pytest.MonkeyPatch) -> None:
+    record = hotspots.NonCodingHotspotRecord(
+        gene="TERT",
+        region="promoter",
+        genomic_hgvs_grch38="NC_000013.11:g.28027222A>C",  # the stubbed variant's GRCh38 HGVS
+        transcript_hgvs="NM_198253.3:c.-124C>T",
+        common_name="C228T",
+        position_total_samples=995,
+        same_change_samples=965,
+        source="test",
+    )
+    monkeypatch.setattr(hotspots, "_get_noncoding_index", lambda: {record.genomic_hgvs_grch38: record})
+    evidence = client.get("/summarizeEvidence", params={"variant": "NM_004119.3:c.2073T>G"}).json()[
+        "oncogenicityEvidence"
+    ]["hotspots"]
+    assert evidence["evidenceCode"] == "OS3"
+    assert evidence["matchedData"]["gene"] == "TERT"
+    assert evidence["matchedData"]["commonName"] == "C228T"
+
+
+def test_noncoding_table_rows_build_clingen_style_hgvs() -> None:
+    assert hotspots._grch38_genomic_hgvs("chr5", "1295113", "G", "A") == "NC_000005.10:g.1295113G>A"
+    assert hotspots._grch38_genomic_hgvs("chr5", "1295127", "GG", "AA") == "NC_000005.10:g.1295127_1295128delinsAA"
+    assert hotspots._grch38_genomic_hgvs("chr5", "1295127", "G", "AA") is None
 
 
 def test_summarize_evidence_returns_hotspot_match_data_when_present() -> None:

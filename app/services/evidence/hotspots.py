@@ -5,10 +5,23 @@ on first use and applies the current hotspot rule set against transcript-level
 protein consequences. SNVs require exact gene, position, and amino-acid change
 agreement. Indels are supported only when the transcript consequence can be
 compared directly to the workbook's native event representation.
+
+Two v2 supplements (docs/v2-design.md sections 5.4 and 5.7):
+
+- ``data/hotspots_supplement.csv``: patient counts per residue and per
+  single-residue protein change from public cBioPortal cohorts, including
+  hematologic cancers. For SNVs, the residue count and the protein-change count
+  are each the higher of Cancer Hotspots and the supplement (not the sum), and
+  the unchanged OS3/OM3/OP3 thresholds are then applied. The supplement only
+  keeps changes seen in >= 10 patients, so it can supply OM3/OS3 but never OP3.
+- ``data/noncoding_hotspots.csv``: recurrent non-coding variants (TERT
+  promoter), matched on the normalized GRCh38 genomic HGVS. Checked before the
+  gene-symbol requirement, since promoter variants normalize without a gene.
 """
 
 from __future__ import annotations
 
+import csv
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -20,7 +33,15 @@ from app.models.annotated_variant import AnnotatedVariant, TranscriptConsequence
 from app.models.prediction import EvidenceResult
 
 
-WORKBOOK_PATH = Path(__file__).resolve().parents[3] / "data" / "hotspots_v2.xlsx"
+DATA_DIR = Path(__file__).resolve().parents[3] / "data"
+WORKBOOK_PATH = DATA_DIR / "hotspots_v2.xlsx"
+SUPPLEMENT_PATH = DATA_DIR / "hotspots_supplement.csv"
+NONCODING_PATH = DATA_DIR / "noncoding_hotspots.csv"
+SOURCE_CANCER_HOTSPOTS = "Cancer Hotspots"
+SOURCE_SUPPLEMENT = "cBioPortal supplement"
+SOURCE_NONCODING = "non-coding hotspot table"
+OS3_RESIDUE_THRESHOLD = 50
+SAME_CHANGE_THRESHOLD = 10
 XML_NS = {"a": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 INDIRECT_EVENT_TYPES = {"deletion", "insertion", "duplication", "delins"}
 
@@ -56,6 +77,29 @@ class HotspotIndex:
     indel_by_gene: dict[str, tuple[IndelHotspotRecord, ...]]
 
 
+@dataclass(frozen=True)
+class SupplementIndex:
+    # (gene, change e.g. "D835Y") -> patients with that change
+    change_patients: dict[tuple[str, str], int]
+    # (gene, residue e.g. "D835") -> patients with any qualifying change at the residue
+    residue_patients: dict[tuple[str, str], int]
+
+
+@dataclass(frozen=True)
+class NonCodingHotspotRecord:
+    gene: str
+    region: str
+    genomic_hgvs_grch38: str
+    transcript_hgvs: str
+    common_name: str
+    position_total_samples: int
+    same_change_samples: int
+    source: str
+
+
+EMPTY_SUPPLEMENT_INDEX = SupplementIndex(change_patients={}, residue_patients={})
+
+
 def build_hotspots_evidence(annotated_variant: AnnotatedVariant) -> EvidenceResult:
     """Score Cancer Hotspots evidence for one annotated variant."""
     if annotated_variant.annotationStatus != "complete" or annotated_variant.basicAnnotation is None:
@@ -71,6 +115,10 @@ def build_hotspots_evidence(annotated_variant: AnnotatedVariant) -> EvidenceResu
 
     gene_symbol = annotated_variant.normalizedVariant.geneSymbol
     transcript_consequences = annotated_variant.basicAnnotation.transcriptConsequences
+
+    noncoding_match = _match_noncoding_hotspot(annotated_variant.normalizedVariant.genomic_hgvs.GRCh38)
+    if noncoding_match is not None:
+        return noncoding_match
 
     if not gene_symbol:
         return EvidenceResult(
@@ -119,6 +167,131 @@ def build_hotspots_evidence(annotated_variant: AnnotatedVariant) -> EvidenceResu
         },
         dataAbsentReason=None,
     )
+
+
+@lru_cache(maxsize=1)
+def _get_supplement_index() -> SupplementIndex:
+    if not SUPPLEMENT_PATH.exists():
+        return EMPTY_SUPPLEMENT_INDEX
+    change_patients: dict[tuple[str, str], int] = {}
+    residue_patients: dict[tuple[str, str], int] = {}
+    with SUPPLEMENT_PATH.open(newline="", encoding="utf-8-sig") as handle:
+        for row in csv.DictReader(handle):
+            gene = (row.get("gene") or "").strip()
+            change = (row.get("protein_change") or "").strip()
+            residue = (row.get("residue") or "").strip()
+            change_count = _parse_int(row.get("change_patients"))
+            residue_count = _parse_int(row.get("residue_patients"))
+            if not gene or not change or not residue or change_count is None or residue_count is None:
+                continue
+            change_patients[(gene, change)] = change_count
+            residue_patients[(gene, residue)] = max(residue_count, residue_patients.get((gene, residue), 0))
+    return SupplementIndex(change_patients=change_patients, residue_patients=residue_patients)
+
+
+@lru_cache(maxsize=1)
+def _get_noncoding_index() -> dict[str, NonCodingHotspotRecord]:
+    """Non-coding hotspot rows keyed by GRCh38 genomic HGVS (e.g. ``NC_000005.10:g.1295113G>A``)."""
+    if not NONCODING_PATH.exists():
+        return {}
+    records: dict[str, NonCodingHotspotRecord] = {}
+    with NONCODING_PATH.open(newline="", encoding="utf-8-sig") as handle:
+        for row in csv.DictReader(handle):
+            hgvs = _grch38_genomic_hgvs(row.get("grch38_chrom"), row.get("grch38_pos"), row.get("ref"), row.get("alt"))
+            total = _parse_int(row.get("position_total_samples"))
+            same = _parse_int(row.get("same_change_samples"))
+            if hgvs is None or total is None or same is None:
+                continue
+            records[hgvs] = NonCodingHotspotRecord(
+                gene=(row.get("gene") or "").strip(),
+                region=(row.get("region") or "").strip(),
+                genomic_hgvs_grch38=hgvs,
+                transcript_hgvs=(row.get("transcript_hgvs") or "").strip(),
+                common_name=(row.get("common_name") or "").strip(),
+                position_total_samples=total,
+                same_change_samples=same,
+                source=(row.get("source") or "").strip(),
+            )
+    return records
+
+
+GRCH38_CHROMOSOME_ACCESSIONS = {
+    **{str(number): f"NC_{number:06d}" for number in range(1, 23)},
+    "X": "NC_000023",
+    "Y": "NC_000024",
+}
+GRCH38_ACCESSION_VERSIONS = {
+    "NC_000001": 11, "NC_000002": 12, "NC_000003": 12, "NC_000004": 12, "NC_000005": 10,
+    "NC_000006": 12, "NC_000007": 14, "NC_000008": 11, "NC_000009": 12, "NC_000010": 11,
+    "NC_000011": 10, "NC_000012": 12, "NC_000013": 11, "NC_000014": 9, "NC_000015": 10,
+    "NC_000016": 10, "NC_000017": 11, "NC_000018": 10, "NC_000019": 10, "NC_000020": 11,
+    "NC_000021": 9, "NC_000022": 11, "NC_000023": 11, "NC_000024": 10,
+}
+
+
+def _grch38_genomic_hgvs(chrom: str | None, pos: str | None, ref: str | None, alt: str | None) -> str | None:
+    """HGVS for a substitution or same-length delins, in ClinGen's normalized form."""
+    chrom_key = (chrom or "").strip().removeprefix("chr")
+    accession = GRCH38_CHROMOSOME_ACCESSIONS.get(chrom_key)
+    start = _parse_int(pos)
+    ref = (ref or "").strip().upper()
+    alt = (alt or "").strip().upper()
+    if accession is None or start is None or not ref or not alt or len(ref) != len(alt):
+        return None
+    prefix = f"{accession}.{GRCH38_ACCESSION_VERSIONS[accession]}:g."
+    if len(ref) == 1:
+        return f"{prefix}{start}{ref}>{alt}"
+    return f"{prefix}{start}_{start + len(ref) - 1}delins{alt}"
+
+
+def _match_noncoding_hotspot(genomic_hgvs_grch38: str | None) -> EvidenceResult | None:
+    if not genomic_hgvs_grch38:
+        return None
+    record = _get_noncoding_index().get(genomic_hgvs_grch38)
+    if record is None:
+        return None
+    label = f"{record.gene} {record.region}" + (f" {record.common_name}" if record.common_name else "")
+    matched_data = {
+        "sheet": "noncoding_hotspots",
+        "gene": record.gene,
+        "region": record.region,
+        "commonName": record.common_name or None,
+        "genomicHgvsGRCh38": record.genomic_hgvs_grch38,
+        "transcriptHgvs": record.transcript_hgvs,
+        "mutationCount": record.position_total_samples,
+        "variantCount": record.same_change_samples,
+        "countSources": {"residue": SOURCE_NONCODING, "change": SOURCE_NONCODING},
+        "source": record.source,
+    }
+    total, same = record.position_total_samples, record.same_change_samples
+    if total >= OS3_RESIDUE_THRESHOLD and same >= SAME_CHANGE_THRESHOLD:
+        return EvidenceResult(
+            score=4,
+            evidenceCode="OS3",
+            evidenceStatement=(
+                f"Recurrent non-coding hotspot ({label}) with at least 50 tumor samples mutated at the position "
+                f"({total}) and at least 10 with the same change ({same})."
+            ),
+            status="applied",
+            source="cancerhotspots",
+            matchedData=matched_data,
+            dataAbsentReason=None,
+        )
+    if same >= SAME_CHANGE_THRESHOLD:
+        return EvidenceResult(
+            score=2,
+            evidenceCode="OM3",
+            evidenceStatement=(
+                f"Recurrent non-coding hotspot ({label}) with fewer than 50 tumor samples mutated at the position "
+                f"({total}), but at least 10 with the same change ({same})."
+            ),
+            status="applied",
+            source="cancerhotspots",
+            matchedData=matched_data,
+            dataAbsentReason=None,
+        )
+    # The table only keeps changes seen in >= 10 samples; it never supplies OP3.
+    return None
 
 
 @lru_cache(maxsize=1)
@@ -344,26 +517,59 @@ def _match_snv_consequence(
     ref_amino_acid, position_text, alt_amino_acid = match.groups()
     position = int(position_text)
 
-    for record in hotspot_index.snv_by_gene.get(gene_symbol, ()):
-        if (
-            record.position == position
+    cancer_hotspots_record = next(
+        (
+            record
+            for record in hotspot_index.snv_by_gene.get(gene_symbol, ())
+            if record.position == position
             and record.ref_amino_acid == ref_amino_acid
             and record.alt_amino_acid == alt_amino_acid
-        ):
-            return _build_hotspot_match_result(
-                record.mutation_count,
-                record.variant_count,
-                consequence,
-                {
-                    "sheet": "SNV-hotspots",
-                    "gene": gene_symbol,
-                    "position": record.position,
-                    "refAminoAcid": record.ref_amino_acid,
-                    "altAminoAcid": record.alt_amino_acid,
-                },
-            )
+        ),
+        None,
+    )
+    supplement = _get_supplement_index()
+    supplement_change = supplement.change_patients.get(
+        (gene_symbol, f"{ref_amino_acid}{position}{alt_amino_acid}")
+    )
+    supplement_residue = supplement.residue_patients.get((gene_symbol, f"{ref_amino_acid}{position}"))
 
-    return None
+    # The supplement only contributes when it has this exact change (>= 10 patients);
+    # a residue count alone cannot create hotspot evidence.
+    if cancer_hotspots_record is None and supplement_change is None:
+        return None
+
+    residue_count, residue_source = _higher_count(
+        cancer_hotspots_record.mutation_count if cancer_hotspots_record else None,
+        supplement_residue,
+    )
+    change_count, change_source = _higher_count(
+        cancer_hotspots_record.variant_count if cancer_hotspots_record else None,
+        supplement_change,
+    )
+    return _build_hotspot_match_result(
+        residue_count,
+        change_count,
+        consequence,
+        {
+            "sheet": "SNV-hotspots" if cancer_hotspots_record else "hotspots_supplement",
+            "gene": gene_symbol,
+            "position": position,
+            "refAminoAcid": ref_amino_acid,
+            "altAminoAcid": alt_amino_acid,
+            "cancerHotspotsMutationCount": cancer_hotspots_record.mutation_count if cancer_hotspots_record else None,
+            "cancerHotspotsVariantCount": cancer_hotspots_record.variant_count if cancer_hotspots_record else None,
+            "supplementResiduePatients": supplement_residue,
+            "supplementChangePatients": supplement_change,
+            "countSources": {"residue": residue_source, "change": change_source},
+        },
+    )
+
+
+def _higher_count(cancer_hotspots_count: int | None, supplement_count: int | None) -> tuple[int, str]:
+    """Higher of the two counts (ties go to Cancer Hotspots), with its source."""
+    if supplement_count is not None and (cancer_hotspots_count is None or supplement_count > cancer_hotspots_count):
+        return supplement_count, SOURCE_SUPPLEMENT
+    return cancer_hotspots_count or 0, SOURCE_CANCER_HOTSPOTS
 
 
 def _match_indel_consequence(
@@ -471,6 +677,8 @@ def _build_hotspot_match_result(
     consequence: TranscriptConsequence,
     matched_data: dict[str, object],
 ) -> EvidenceResult:
+    count_sources = matched_data.get("countSources") or {}
+    uses_supplement = SOURCE_SUPPLEMENT in count_sources.values()
     enriched_matched_data = {
         **matched_data,
         "transcriptRefSeq": consequence.transcriptRefSeq,
@@ -481,6 +689,35 @@ def _build_hotspot_match_result(
         "mutationCount": mutation_count,
         "variantCount": variant_count,
     }
+
+    if uses_supplement and variant_count >= SAME_CHANGE_THRESHOLD:
+        residue_text = f"{mutation_count}, {count_sources.get('residue')}"
+        change_text = f"{variant_count}, {count_sources.get('change')}"
+        if mutation_count >= OS3_RESIDUE_THRESHOLD:
+            return EvidenceResult(
+                score=4,
+                evidenceCode="OS3",
+                evidenceStatement=(
+                    "Located in a cancer hotspot with at least 50 observed mutations at the residue "
+                    f"({residue_text}) and at least 10 occurrences of the same protein event ({change_text})."
+                ),
+                status="applied",
+                source="cancerhotspots",
+                matchedData=enriched_matched_data,
+                dataAbsentReason=None,
+            )
+        return EvidenceResult(
+            score=2,
+            evidenceCode="OM3",
+            evidenceStatement=(
+                "Located in a cancer hotspot with fewer than 50 observed mutations at the residue "
+                f"({residue_text}), but at least 10 occurrences of the same protein event ({change_text})."
+            ),
+            status="applied",
+            source="cancerhotspots",
+            matchedData=enriched_matched_data,
+            dataAbsentReason=None,
+        )
 
     if mutation_count >= 50 and variant_count >= 10:
         return EvidenceResult(

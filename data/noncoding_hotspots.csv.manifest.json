@@ -1,0 +1,9 @@
+{
+  "source": "Non-coding hotspot table (TERT promoter)",
+  "sourceUrl": "https://www.cbioportal.org/api",
+  "snapshotDate": "2026-12-03",
+  "sourceVersion": "MSK-IMPACT 2017 (study msk_impact_2017)",
+  "rows": 5,
+  "sha256": "54c4d0439c8f3d697f1c01970a9d155c4927bb99e79c22c748e20717423df86a",
+  "notes": "Counts are tumor samples. Only changes seen in >= 10 samples are kept, so the table supplies OM3/OS3, never OP3. Matched on GRCh38 genomic HGVS. Design: docs/v2-design.md section 5.4."
+}

@@ -29,13 +29,15 @@ SOURCE_MANIFESTS: dict[str, Path] = {
     "cancerHotspots": DATA_DIR / "hotspots_v2.xlsx.manifest.json",
     "clinmave": DATA_DIR / "clinmave" / "download-manifest.csv",
     "geneRoles": DATA_DIR / "OncoKB_CancerGeneList.tsv.manifest.json",
+    "hotspotSupplement": DATA_DIR / "hotspots_supplement.csv.manifest.json",
+    "nonCodingHotspots": DATA_DIR / "noncoding_hotspots.csv.manifest.json",
     "om1Domains": DATA_DIR / "om1_clingen_domains_seed.csv.manifest.json",
     "op2Rules": DATA_DIR / "op2_rules.csv.manifest.json",
 }
 
 # Which sources each evidence lane consults.
 LANE_SOURCES: dict[str, tuple[str, ...]] = {
-    "hotspots": ("cancerHotspots",),
+    "hotspots": ("cancerHotspots", "hotspotSupplement", "nonCodingHotspots"),
     "predictive": ("geneRoles",),
     "om1": ("om1Domains",),
     "op2": ("op2Rules",),
