@@ -15,6 +15,7 @@ import httpx
 from app.models.annotated_variant import AnnotatedVariant
 from app.models.prediction import EvidenceResult
 from app.models.tumor_types import TumorType
+from app.services.evidence.civic_assertions import find_om4_assertions, find_os1_assertions
 from app.services.evidence.gene_roles import (
     GENE_ROLE_BOTH,
     GENE_ROLE_ONCOGENE,
@@ -244,6 +245,7 @@ def build_predictive_evidence(
                 one_letter_change,
                 three_letter_change,
                 matched_data,
+                caid=normalized_variant.identifiers.caid,
             )
             if os1_result is not None:
                 return os1_result
@@ -370,41 +372,34 @@ def _evaluate_os1(
     one_letter_change: str,
     three_letter_change: str | None,
     matched_data: dict,
+    caid: str | None = None,
 ) -> EvidenceResult | None:
+    """OS1 if ClinVar or a CIViC oncogenicity assertion establishes the same amino-acid change."""
     queries = _build_os1_queries(gene, one_letter_change, three_letter_change)
     matched_data["os1Queries"] = queries
     matched_data["attemptedQueries"].extend(queries)
 
+    clinvar_match = None
     try:
         clinvar_ids, successful_query = _search_first_matching_query(queries)
         matched_data["os1SuccessfulQuery"] = successful_query
         matched_data["os1CandidateVariationIds"] = clinvar_ids
-        if not clinvar_ids:
-            return None
-        summaries = fetch_clinvar_summaries(clinvar_ids)
+        if clinvar_ids:
+            clinvar_match = _find_os1_match(fetch_clinvar_summaries(clinvar_ids), one_letter_change)
     except ClinVarLookupError:
         matched_data["os1LookupFailed"] = True
+
+    civic_matches = find_os1_assertions(gene, one_letter_change, caid)
+    if clinvar_match is None and not civic_matches:
         return None
 
-    match = _find_os1_match(summaries, one_letter_change)
-    if match is None:
-        return None
-
-    matched_data.update(
-        {
-            "matchedVariationId": match["uid"],
-            "matchedProteinAliases": match["proteinAliases"],
-            "matchedOncogenicityClassification": match["oncogenicityClassification"],
-            "matchedTitle": match["title"],
-            "matchedRule": "OS1",
-        }
-    )
+    _record_established_by(matched_data, "OS1", clinvar_match, civic_matches)
+    if civic_matches:
+        matched_data.pop("os1LookupFailed", None)
     return EvidenceResult(
         score=OS1_SCORE,
         evidenceCode="OS1",
-        evidenceStatement=(
-            "Same amino acid change as a previously established somatic oncogenic ClinVar variant."
-        ),
+        evidenceStatement=_build_established_statement("OS1", clinvar_match, civic_matches),
         status="applied",
         source="predictive",
         matchedData=matched_data,
@@ -419,45 +414,95 @@ def _evaluate_om4(
     three_letter_residue: str | None,
     matched_data: dict,
 ) -> EvidenceResult | None:
+    """OM4 if ClinVar or a CIViC assertion establishes a different missense change at the residue."""
     queries = _build_om4_queries(gene, one_letter_residue, three_letter_residue)
     matched_data["om4Queries"] = queries
     matched_data["attemptedQueries"].extend(queries)
 
+    clinvar_match = None
     try:
         clinvar_ids, successful_query = _search_first_matching_query(queries)
         matched_data["om4SuccessfulQuery"] = successful_query
         matched_data["om4CandidateVariationIds"] = clinvar_ids
-        if not clinvar_ids:
-            return None
-        summaries = fetch_clinvar_summaries(clinvar_ids)
+        if clinvar_ids:
+            clinvar_match = _find_om4_match(fetch_clinvar_summaries(clinvar_ids), one_letter_change)
     except ClinVarLookupError:
         matched_data["om4LookupFailed"] = True
+
+    civic_matches = find_om4_assertions(gene, one_letter_change)
+    if clinvar_match is None and not civic_matches:
         return None
 
-    match = _find_om4_match(summaries, one_letter_change)
-    if match is None:
-        return None
-
-    matched_data.update(
-        {
-            "matchedVariationId": match["uid"],
-            "matchedProteinAliases": match["proteinAliases"],
-            "matchedOncogenicityClassification": match["oncogenicityClassification"],
-            "matchedTitle": match["title"],
-            "matchedRule": "OM4",
-        }
-    )
+    _record_established_by(matched_data, "OM4", clinvar_match, civic_matches)
+    if civic_matches:
+        matched_data.pop("om4LookupFailed", None)
     return EvidenceResult(
         score=OM4_SCORE,
         evidenceCode="OM4",
-        evidenceStatement=(
-            "Missense variant at an amino acid residue where a different "
-            "somatic oncogenic missense variant is established in ClinVar."
-        ),
+        evidenceStatement=_build_established_statement("OM4", clinvar_match, civic_matches),
         status="applied",
         source="predictive",
         matchedData=matched_data,
         dataAbsentReason=None,
+    )
+
+
+def _record_established_by(
+    matched_data: dict,
+    rule: str,
+    clinvar_match: dict | None,
+    civic_matches: list[dict[str, str]],
+) -> None:
+    established_by = []
+    if clinvar_match is not None:
+        established_by.append("ClinVar")
+        matched_data.update(
+            {
+                "matchedVariationId": clinvar_match["uid"],
+                "matchedProteinAliases": clinvar_match["proteinAliases"],
+                "matchedOncogenicityClassification": clinvar_match["oncogenicityClassification"],
+                "matchedTitle": clinvar_match["title"],
+            }
+        )
+    if civic_matches:
+        established_by.append("CIViC")
+        matched_data["civicAssertions"] = civic_matches
+    matched_data["establishedBy"] = established_by
+    matched_data["matchedRule"] = rule
+
+
+def _build_established_statement(
+    rule: str,
+    clinvar_match: dict | None,
+    civic_matches: list[dict[str, str]],
+) -> str:
+    """Evidence statement naming the source(s); ClinVar-only wording is unchanged from v1."""
+    civic_text = "; ".join(f"{item['assertionId']}, {item['status']}" for item in civic_matches)
+    if rule == "OS1":
+        if not civic_matches:
+            return "Same amino acid change as a previously established somatic oncogenic ClinVar variant."
+        if clinvar_match is None:
+            return (
+                "Same amino acid change as a variant established as oncogenic by a CIViC "
+                f"oncogenicity assertion ({civic_text})."
+            )
+        return (
+            "Same amino acid change as a previously established somatic oncogenic ClinVar variant, "
+            f"also established as oncogenic by a CIViC oncogenicity assertion ({civic_text})."
+        )
+    if not civic_matches:
+        return (
+            "Missense variant at an amino acid residue where a different "
+            "somatic oncogenic missense variant is established in ClinVar."
+        )
+    if clinvar_match is None:
+        return (
+            "Missense variant at an amino acid residue where a different missense variant is established "
+            f"as oncogenic by a CIViC oncogenicity assertion ({civic_text})."
+        )
+    return (
+        "Missense variant at an amino acid residue where a different missense variant is established "
+        f"as oncogenic in ClinVar and by a CIViC oncogenicity assertion ({civic_text})."
     )
 
 

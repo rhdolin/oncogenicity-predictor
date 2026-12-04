@@ -247,6 +247,7 @@ The current implementation depends on:
 - optional `tumorType`
 - local gene roles from the OncoKB Cancer Gene List, `data/OncoKB_CancerGeneList.tsv` (`Gene Type`: `ONCOGENE`, `TSG`, `ONCOGENE_AND_TSG`; other values or absent genes have no role)
 - ClinVar E-utilities search and summary lookups
+- local CIViC oncogenicity assertion snapshot, `data/civic/oncogenicity_assertions.tsv` (Accepted and Submitted assertions)
 
 ### Current Role Resolution Policy
 
@@ -269,17 +270,26 @@ For dual-role genes, optional `tumorType` can resolve whether the queried contex
 ### Current Rule Mapping
 
 - `OVS1`, score `8`: null variant in a resolved tumor suppressor gene context, or in a dual-role gene unless the tumor type maps it to oncogene
-- `OS1`, score `4`: same amino acid change as a previously established somatic oncogenic ClinVar variant
+- `OS1`, score `4`: same amino acid change as a variant established as oncogenic by ClinVar (somatic oncogenicity classification) or by a CIViC oncogenicity assertion
 - `OM2`, score `2`: in-frame insertion or deletion in a resolved oncogene or tumor suppressor gene context, or `stop_lost` in a resolved tumor suppressor gene context
 - `SBP2`, score `-1`: synonymous variant with `phyloP100wayVertebrate < 2.0` (conservation score) and SpliceAI max delta score `<= 0.10` (ClinGen SVI threshold for no splicing impact). Horak's SBP2 requires that splicing predictors show no impact. If SpliceAI is unavailable, `SBP2` uses the conservation check alone; `matchedData.sbp2SplicingCheck` records `no_predicted_impact`, `predicted_impact` (SBP2 not applied), or `spliceai_unavailable`
-- `OM4`, score `2`: missense variant at an amino-acid residue where a different missense variant is established as somatic oncogenic in ClinVar
+- `OM4`, score `2`: missense variant at an amino-acid residue where a different missense variant is established as oncogenic in ClinVar or by a CIViC oncogenicity assertion
 
 ### Current ClinVar Match Policy
 
 - ClinVar ESearch uses fielded queries built from gene plus protein tokens
 - Entrez `[varnam]` search is not treated as exact matching
 - returned ClinVar summaries are filtered locally against exact protein aliases before `OS1` or `OM4` is applied
-- ClinVar lookup failure is treated as `not_available` for the affected rule path rather than as a neutral score `0`
+- ClinVar lookup failure is treated as `not_available` for the affected rule path rather than as a neutral score `0`, unless CIViC establishes the variant
+
+### Current CIViC Match Policy
+
+- assertions count when their significance is Oncogenic or Likely Oncogenic and their status is Accepted or Submitted; the assertion's disease does not matter (OS1/OM4 are not tumor-type dependent) but is recorded
+- only single-variant `GeneVariant` assertions are indexed; fusions and multi-variant molecular profiles are skipped
+- `OS1`: the CIViC variant has the same ClinGen Allele Registry ID as the queried variant, or the same gene and one-letter protein change (e.g. `D835Y`)
+- `OM4`: a CIViC missense variant at the same gene and residue with a different alternate amino acid
+- ClinVar and CIViC are both checked; `matchedData.establishedBy` lists `ClinVar`, `CIViC`, or both, and `matchedData.civicAssertions` gives each matched assertion's ID, status, significance, disease, variant, CAID, and how it matched
+- the snapshot is loaded once into memory; no CIViC calls are made at prediction time
 
 ### Current Availability Semantics
 

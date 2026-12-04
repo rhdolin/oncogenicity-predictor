@@ -13,6 +13,7 @@ from app.models.annotated_variant import (
 from app.models.normalized_variant import NormalizationMetadata, NormalizedVariant
 from app.models.prediction import EvidenceResult, OncogenicityEvidence
 from app.services.annotation import variant_annotator
+from app.services.evidence import civic_assertions
 from app.services.evidence import functional
 from app.services.evidence import gene_roles
 from app.services.evidence import hotspots
@@ -31,6 +32,7 @@ def _write_gzip_text(path, text: str, encoding: str = "utf-8") -> None:
 
 
 REAL_FETCH_VEP_ANNOTATION_RECORD = variant_annotator.fetch_vep_annotation_record
+REAL_LOAD_CIVIC_INDEX = civic_assertions.load_civic_index
 REAL_PACE_NCBI_VARIATION_REQUEST = variant_normalizer._pace_ncbi_variation_request
 
 
@@ -208,6 +210,7 @@ def stub_clingen_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hotspots, "_get_hotspot_index", lambda: EMPTY_HOTSPOT_INDEX)
     monkeypatch.setattr(hotspots, "_get_supplement_index", lambda: hotspots.EMPTY_SUPPLEMENT_INDEX)
     monkeypatch.setattr(hotspots, "_get_noncoding_index", lambda: {})
+    monkeypatch.setattr(civic_assertions, "load_civic_index", lambda: civic_assertions.EMPTY_CIVIC_INDEX)
     monkeypatch.setattr(predictive, "search_clinvar_variation_ids", lambda query, retmax=100: [])
     monkeypatch.setattr(predictive, "fetch_clinvar_summaries", lambda variation_ids: {})
     functional._GENE_INDEX_CACHE.clear()
@@ -231,6 +234,7 @@ def test_health_and_openapi_report_algorithm_version() -> None:
     assert health["algorithmVersion"] == ALGORITHM_VERSION
     assert set(health["dataSnapshots"]) == {
         "cancerHotspots",
+        "civicAssertions",
         "clinmave",
         "geneRoles",
         "hotspotSupplement",
@@ -360,7 +364,7 @@ def test_summarize_evidence_records_data_snapshots_per_lane() -> None:
     ]
     expected = {
         "hotspots": {"cancerHotspots", "hotspotSupplement", "nonCodingHotspots"},
-        "predictive": {"geneRoles"},
+        "predictive": {"geneRoles", "civicAssertions"},
         "om1": {"om1Domains"},
         "op2": {"op2Rules"},
         "functional": {"clinmave", "geneRoles"},
@@ -1881,6 +1885,126 @@ def test_predictive_os1_matches_exact_protein_alias(monkeypatch: pytest.MonkeyPa
     )
     assert predictive_evidence["matchedData"]["matchedVariationId"] == "40364"
     assert predictive_evidence["matchedData"]["proteinChangeOneLetter"] == "G464V"
+
+
+def _civic_assertion(variant: str, aid: str = "AID900", status: str = "SUBMITTED", caid: str = "") -> "civic_assertions.CivicAssertion":
+    return civic_assertions.CivicAssertion(
+        assertion_id=aid,
+        status=status,
+        significance="ONCOGENIC",
+        disease="Acute Myeloid Leukemia",
+        gene="FLT3",
+        variant=variant,
+        caid=caid,
+    )
+
+
+def _predictive_with_civic(monkeypatch: pytest.MonkeyPatch, index) -> dict:
+    monkeypatch.setattr(civic_assertions, "load_civic_index", lambda: index)
+    body = client.get("/summarizeEvidence", params={"variant": "NM_004119.3:c.2073T>G"}).json()
+    return body["oncogenicityEvidence"]["predictive"]
+
+
+def test_os1_from_civic_assertion_on_same_protein_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    assertion = _civic_assertion("F691L")
+    index = civic_assertions.CivicIndex(by_caid={}, by_change={("FLT3", "F691L"): (assertion,)}, by_residue={})
+    predictive_evidence = _predictive_with_civic(monkeypatch, index)
+    assert predictive_evidence["evidenceCode"] == "OS1"
+    assert predictive_evidence["score"] == 4
+    assert predictive_evidence["matchedData"]["establishedBy"] == ["CIViC"]
+    assert predictive_evidence["matchedData"]["civicAssertions"][0] == {
+        "assertionId": "AID900",
+        "status": "Submitted",
+        "significance": "Oncogenic",
+        "disease": "Acute Myeloid Leukemia",
+        "gene": "FLT3",
+        "variant": "F691L",
+        "caid": "",
+        "matchedBy": "protein_change",
+    }
+    assert predictive_evidence["evidenceStatement"] == (
+        "Same amino acid change as a variant established as oncogenic by a CIViC "
+        "oncogenicity assertion (AID900, Submitted)."
+    )
+
+
+def test_os1_from_civic_assertion_matched_by_caid(monkeypatch: pytest.MonkeyPatch) -> None:
+    assertion = _civic_assertion("Phe691Leu (alternate name)", caid="CA16602564")
+    index = civic_assertions.CivicIndex(by_caid={"CA16602564": (assertion,)}, by_change={}, by_residue={})
+    predictive_evidence = _predictive_with_civic(monkeypatch, index)
+    assert predictive_evidence["evidenceCode"] == "OS1"
+    assert predictive_evidence["matchedData"]["civicAssertions"][0]["matchedBy"] == "caid"
+
+
+def test_os1_records_both_clinvar_and_civic(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(predictive, "search_clinvar_variation_ids", lambda query, retmax=100: ["1"])
+    monkeypatch.setattr(
+        predictive,
+        "fetch_clinvar_summaries",
+        lambda variation_ids: {
+            "1": {
+                "protein_change": "F691L",
+                "oncogenicity_classification": {"description": "Oncogenic"},
+                "title": "FLT3 F691L",
+            }
+        },
+    )
+    assertion = _civic_assertion("F691L", status="ACCEPTED")
+    index = civic_assertions.CivicIndex(by_caid={}, by_change={("FLT3", "F691L"): (assertion,)}, by_residue={})
+    predictive_evidence = _predictive_with_civic(monkeypatch, index)
+    assert predictive_evidence["evidenceCode"] == "OS1"
+    assert predictive_evidence["matchedData"]["establishedBy"] == ["ClinVar", "CIViC"]
+    assert predictive_evidence["matchedData"]["matchedVariationId"] == "1"
+    assert predictive_evidence["evidenceStatement"].endswith("(AID900, Accepted).")
+
+
+def test_os1_from_civic_applies_even_when_clinvar_lookup_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing_search(query, retmax=100):
+        raise predictive.ClinVarLookupError("down")
+
+    monkeypatch.setattr(predictive, "search_clinvar_variation_ids", failing_search)
+    assertion = _civic_assertion("F691L")
+    index = civic_assertions.CivicIndex(by_caid={}, by_change={("FLT3", "F691L"): (assertion,)}, by_residue={})
+    predictive_evidence = _predictive_with_civic(monkeypatch, index)
+    assert predictive_evidence["evidenceCode"] == "OS1"
+    assert "os1LookupFailed" not in predictive_evidence["matchedData"]
+
+
+def test_om4_from_civic_assertion_at_same_residue(monkeypatch: pytest.MonkeyPatch) -> None:
+    other_change = _civic_assertion("F691I", aid="AID901")
+    index = civic_assertions.CivicIndex(by_caid={}, by_change={("FLT3", "F691I"): (other_change,)}, by_residue={("FLT3", "F691"): (other_change,)})
+    predictive_evidence = _predictive_with_civic(monkeypatch, index)
+    assert predictive_evidence["evidenceCode"] == "OM4"
+    assert predictive_evidence["score"] == 2
+    assert predictive_evidence["matchedData"]["establishedBy"] == ["CIViC"]
+    assert predictive_evidence["matchedData"]["civicAssertions"][0]["variant"] == "F691I"
+    assert predictive_evidence["evidenceStatement"] == (
+        "Missense variant at an amino acid residue where a different missense variant is established "
+        "as oncogenic by a CIViC oncogenicity assertion (AID901, Submitted)."
+    )
+
+
+def test_civic_index_keeps_only_oncogenic_single_gene_variants(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    header = "assertionId\tstatus\tsignificance\tdirection\tdisease\tmolecularProfile\tvariantCount\tvariantType\tgene\tvariant\tcaid\n"
+    rows = [
+        "AID1\tACCEPTED\tONCOGENIC\tSUPPORTS\tAML\tFLT3 D835Y\t1\tGeneVariant\tFLT3\tD835Y\tCA1\n",
+        "AID2\tSUBMITTED\tLIKELY_ONCOGENIC\tSUPPORTS\tAML\tFLT3 N841I\t1\tGeneVariant\tFLT3\tN841I\t\n",
+        "AID3\tACCEPTED\tBENIGN\tSUPPORTS\tCancer\tFLT3 X\t1\tGeneVariant\tFLT3\tD835A\tCA3\n",
+        "AID4\tACCEPTED\tONCOGENIC\tSUPPORTS\tCancer\tLMNA::NTRK1\t1\tFusionVariant\tNTRK1\tFusion\t\n",
+        "AID5\tACCEPTED\tONCOGENIC\tSUPPORTS\tCancer\tA and B\t2\tGeneVariant\tKRAS\tG12D\tCA5\n",
+        "AID6\tACCEPTED\tONCOGENIC\tSUPPORTS\tCancer\tRET del\t1\tGeneVariant\tRET\tE632_L633del\tCA6\n",
+    ]
+    path = tmp_path / "assertions.tsv"
+    path.write_text(header + "".join(rows), encoding="utf-8")
+    monkeypatch.setattr(civic_assertions, "CIVIC_ASSERTIONS_PATH", path)
+    REAL_LOAD_CIVIC_INDEX.cache_clear()
+    try:
+        index = REAL_LOAD_CIVIC_INDEX()
+    finally:
+        REAL_LOAD_CIVIC_INDEX.cache_clear()
+    assert set(index.by_change) == {("FLT3", "D835Y"), ("FLT3", "N841I")}
+    assert set(index.by_caid) == {"CA1", "CA6"}  # indel indexed by CAID only
+    assert set(index.by_residue) == {("FLT3", "D835"), ("FLT3", "N841")}
 
 
 def test_predictive_os1_rejects_same_residue_different_protein_change(

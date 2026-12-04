@@ -53,7 +53,7 @@
 - Population data: Ensembl VEP co-located variant frequencies from gnomAD exomes (`gnomade*`) and gnomAD genomes (`gnomadg*`)
 - Functional data: retained local ClinMAVE per-gene CSV exports, stored gzip-compressed
 - OM1 domain data: curated local ClinGen-derived MANE-anchored CSV intervals
-- Predictive data: VEP and ClinVar
+- Predictive data: VEP, ClinVar (live E-utilities), and a local CIViC oncogenicity assertion snapshot
 - Cancer hotspots: the Cancer Hotspots workbook, a cBioPortal supplement (higher count wins, `OM3`/`OS3` only), and a TERT promoter non-coding table
 - Computational evidence: broad `OP1` support from high `CADD` or a SpliceAI-predicted splicing effect, plus missense-only `SBP1` benign concordance with `FATHMM-XF`
 

@@ -27,6 +27,7 @@ DATA_DIR = REPO_ROOT / "data"
 # Runtime sources and their manifests.
 SOURCE_MANIFESTS: dict[str, Path] = {
     "cancerHotspots": DATA_DIR / "hotspots_v2.xlsx.manifest.json",
+    "civicAssertions": DATA_DIR / "civic" / "oncogenicity_assertions.tsv.manifest.json",
     "clinmave": DATA_DIR / "clinmave" / "download-manifest.csv",
     "geneRoles": DATA_DIR / "OncoKB_CancerGeneList.tsv.manifest.json",
     "hotspotSupplement": DATA_DIR / "hotspots_supplement.csv.manifest.json",
@@ -38,7 +39,7 @@ SOURCE_MANIFESTS: dict[str, Path] = {
 # Which sources each evidence lane consults.
 LANE_SOURCES: dict[str, tuple[str, ...]] = {
     "hotspots": ("cancerHotspots", "hotspotSupplement", "nonCodingHotspots"),
-    "predictive": ("geneRoles",),
+    "predictive": ("geneRoles", "civicAssertions"),
     "om1": ("om1Domains",),
     "op2": ("op2Rules",),
     "functional": ("clinmave", "geneRoles"),

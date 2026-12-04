@@ -166,7 +166,6 @@ Curated data snapshots are refreshed with these utilities. Each writes its data 
 | cBioPortal hotspot supplement, `data/hotspots_supplement.csv` | `python -m app.services.utilities.hotspot_supplement_builder` | `data/hotspots_supplement.csv.manifest.json` |
 | ClinGen OM1 domain table, `data/om1_clingen_domains_seed.csv` (run on demand and reviewed) | `python -m app.services.utilities.clingen_om1_seed_builder` | `data/om1_clingen_domains_seed.csv.manifest.json` |
 
-The CIViC assertion snapshot is a v2 input that is not yet used by the scoring code (see `docs/v2-design.md`).
 
 The current computational pipeline is intentionally narrow:
 
