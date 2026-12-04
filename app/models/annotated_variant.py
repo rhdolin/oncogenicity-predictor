@@ -59,10 +59,20 @@ class ComputationalAnnotation(BaseModel):
     fathmmXfCoding: FathmmXfCodingAnnotation = Field(default_factory=FathmmXfCodingAnnotation)
 
 
+class AnnotationQueryFailure(BaseModel):
+    """Why one VEP query form failed, after any retries."""
+
+    query: str
+    cause: str
+    httpStatus: int | None = None
+    attempts: int = 1
+
+
 class AnnotationError(BaseModel):
     source: str
     message: str
     attemptedQueries: list[str] = Field(default_factory=list)
+    failures: list[AnnotationQueryFailure] = Field(default_factory=list)
 
 
 class AnnotatedVariant(BaseModel):

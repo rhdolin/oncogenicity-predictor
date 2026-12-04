@@ -2,6 +2,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.models.annotated_variant import AnnotationError
+
 
 EvidenceStatus = Literal["applied", "suppressed", "not_available"]
 
@@ -32,6 +34,7 @@ class OncogenicityPredictionSummary(BaseModel):
     overallClassification: str | None = None
     predictionStatement: str | None = None
     dataAbsentReason: str | None = None
+    annotationError: AnnotationError | None = None
     oncogenicityEvidence: OncogenicityEvidence
 
 

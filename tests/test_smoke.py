@@ -4,7 +4,12 @@ from datetime import datetime
 import httpx
 
 from app.main import app
-from app.models.annotated_variant import AnnotatedVariant, BasicAnnotation, TranscriptConsequence
+from app.models.annotated_variant import (
+    AnnotatedVariant,
+    AnnotationQueryFailure,
+    BasicAnnotation,
+    TranscriptConsequence,
+)
 from app.models.normalized_variant import NormalizationMetadata, NormalizedVariant
 from app.models.prediction import EvidenceResult, OncogenicityEvidence
 from app.services.annotation import variant_annotator
@@ -2695,6 +2700,14 @@ def test_summarize_evidence_reports_prediction_unavailable_when_vep_fails() -> N
                     "NC_000013.11:g.28027222A>C",
                     "NM_004119.3:c.2073T>G",
                 ],
+                [
+                    AnnotationQueryFailure(
+                        query="NC_000013.11:g.28027222A>C",
+                        cause="HTTP 429 after 4 attempts",
+                        httpStatus=429,
+                        attempts=4,
+                    )
+                ],
             )
         ),
     )
@@ -2714,6 +2727,14 @@ def test_summarize_evidence_reports_prediction_unavailable_when_vep_fails() -> N
     assert body["predictionStatement"] == (
         "Overall oncogenicity prediction could not be determined because variant annotation failed."
     )
+    assert body["annotationError"]["failures"] == [
+        {
+            "query": "NC_000013.11:g.28027222A>C",
+            "cause": "HTTP 429 after 4 attempts",
+            "httpStatus": 429,
+            "attempts": 4,
+        }
+    ]
 
 
 def test_annotate_single_returns_failed_annotation_payload_when_vep_fails() -> None:

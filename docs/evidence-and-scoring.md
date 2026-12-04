@@ -485,7 +485,7 @@ Current adjusted scoring considers these evidence lanes:
 
 Suppressed and `not_available` lanes do not contribute to the final numeric score.
 
-If all evidence lanes are `not_available`, the service does not emit a synthetic zero-score classification. Instead, the overall prediction is marked unavailable with `overallScore = null`, `overallClassification = null`, a top-level `dataAbsentReason`, and a top-level `predictionStatement`.
+If all evidence lanes are `not_available`, the service does not emit a synthetic zero-score classification. Instead, the overall prediction is marked unavailable with `overallScore = null`, `overallClassification = null`, a top-level `dataAbsentReason`, and a top-level `predictionStatement`. When the cause is a VEP annotation failure, the summary also includes a top-level `annotationError` (source, message, attempted queries, and per-query-form failure causes); it is `null` otherwise. The FHIR Observation is unchanged by this field.
 
 Current score-to-classification mapping is:
 

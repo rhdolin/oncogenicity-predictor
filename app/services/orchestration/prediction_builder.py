@@ -95,5 +95,6 @@ def _build_unavailable_prediction_summary(
         overallClassification=None,
         predictionStatement=statement,
         dataAbsentReason=absent_reason,
+        annotationError=annotated_variant.annotationError,
         oncogenicityEvidence=evidence,
     )

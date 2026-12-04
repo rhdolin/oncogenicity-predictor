@@ -1,0 +1,97 @@
+"""VEP retry, Retry-After handling, and failure-cause recording (docs/v2-design.md section 5.5)."""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from app.services.annotation import variant_annotator
+
+
+QUERIES = ["NC_000013.11:g.28027222A>C", "NM_004119.3:c.2073T>G"]
+RECORD = {"most_severe_consequence": "missense_variant", "transcript_consequences": []}
+
+
+def _response(status: int, json_body=None, headers: dict | None = None) -> httpx.Response:
+    request = httpx.Request("GET", "https://rest.ensembl.org/vep/human/hgvs/x")
+    return httpx.Response(status, json=json_body, headers=headers or {}, request=request)
+
+
+@pytest.fixture
+def vep(monkeypatch: pytest.MonkeyPatch):
+    """Stub httpx.get with a per-query script of responses/exceptions; record sleeps instead of sleeping."""
+    state = {"script": {}, "calls": [], "sleeps": []}
+
+    def fake_get(url, **kwargs):
+        query = next(q for q in QUERIES if url.endswith(variant_annotator.quote(q, safe="")))
+        state["calls"].append(query)
+        outcome = state["script"][query].pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(variant_annotator.httpx, "get", fake_get)
+    monkeypatch.setattr(variant_annotator.time, "sleep", lambda seconds: state["sleeps"].append(seconds))
+    monkeypatch.setattr(variant_annotator, "_build_vep_query_candidates", lambda normalized_variant: list(QUERIES))
+    monkeypatch.setenv("VEP_MAX_RETRIES", "2")
+    monkeypatch.setenv("VEP_RETRY_DELAY_SECONDS", "0.5")
+    monkeypatch.delenv("VEP_MIN_REQUEST_INTERVAL_SECONDS", raising=False)
+    return state
+
+
+def test_retries_429_honoring_retry_after_then_succeeds(vep) -> None:
+    vep["script"] = {QUERIES[0]: [_response(429, {"error": "rate limited"}, {"Retry-After": "7"}), _response(200, [RECORD])]}
+    assert variant_annotator.fetch_vep_annotation_record(None) == RECORD
+    assert vep["calls"] == [QUERIES[0], QUERIES[0]]
+    assert vep["sleeps"] == [7.0]
+
+
+def test_retries_timeouts_and_server_errors_with_backoff(vep) -> None:
+    vep["script"] = {QUERIES[0]: [httpx.ReadTimeout("slow"), _response(503), _response(200, [RECORD])]}
+    assert variant_annotator.fetch_vep_annotation_record(None) == RECORD
+    assert vep["sleeps"] == [0.5, 1.0]  # base delay x (attempt + 1)
+
+
+def test_exhausted_retries_record_cause_per_query_form(vep) -> None:
+    vep["script"] = {
+        QUERIES[0]: [_response(503)] * 3,
+        QUERIES[1]: [httpx.ConnectTimeout("t")] * 3,
+    }
+    with pytest.raises(variant_annotator.VariantAnnotationError) as excinfo:
+        variant_annotator.fetch_vep_annotation_record(None)
+    error = excinfo.value
+    assert error.attempted_queries == QUERIES
+    assert [(f.query, f.httpStatus, f.attempts) for f in error.failures] == [
+        (QUERIES[0], 503, 3),
+        (QUERIES[1], None, 3),
+    ]
+    assert error.failures[0].cause == "HTTP 503 after 3 attempts"
+    assert error.failures[1].cause == "timeout (ConnectTimeout) after 3 attempts"
+    assert "HTTP 503 after 3 attempts" in error.message
+
+
+def test_non_retryable_status_moves_to_next_query_form_without_retry(vep) -> None:
+    vep["script"] = {
+        QUERIES[0]: [_response(400, {"error": "Unable to parse HGVS notation"})],
+        QUERIES[1]: [_response(200, [RECORD])],
+    }
+    assert variant_annotator.fetch_vep_annotation_record(None) == RECORD
+    assert vep["calls"] == QUERIES
+    assert vep["sleeps"] == []
+
+
+def test_failed_annotation_carries_failures_into_annotate_variant(vep) -> None:
+    vep["script"] = {
+        QUERIES[0]: [_response(400, {"error": "Unable to parse HGVS notation"})],
+        QUERIES[1]: [_response(429)] * 3,
+    }
+    from app.models.normalized_variant import NormalizedVariant
+
+    annotated = variant_annotator.annotate_variant(NormalizedVariant.model_construct())
+    assert annotated.annotationStatus == "failed"
+    assert annotated.annotationError is not None
+    assert [f.cause for f in annotated.annotationError.failures] == [
+        "HTTP 400 (Unable to parse HGVS notation)",
+        "HTTP 429 after 3 attempts",
+    ]
+

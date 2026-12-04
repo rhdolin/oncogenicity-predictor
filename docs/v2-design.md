@@ -231,7 +231,8 @@ A result cannot be reliably tied to the rules that produced it.
     ### API / output changes
     - FHIR Observation: new `tumor-type` extension when `tumorType` is supplied.
     - `Observation.method` now has a `coding` whose `version` carries the predictor version (e.g. `2.0.0`); `method.text` also shows the full version.
-    - `/summarizeEvidence`: new `tumorType` and `algorithmVersion` fields.
+    - `/summarizeEvidence`: new `tumorType` and `algorithmVersion` fields; new `annotationError` field giving the cause when VEP annotation fails.
+    - VEP calls are retried on timeouts, network errors, 429, and 5xx, honoring `Retry-After`.
     ### Data
     - Gene roles now come from the OncoKB Cancer Gene List (download date YYYY-MM-DD), replacing the previous dictionary roles.
     - OS1/OM4: CIViC oncogenicity assertions (Accepted or Submitted; Oncogenic / Likely Oncogenic) now count as established oncogenic, alongside ClinVar.
@@ -416,6 +417,8 @@ The Cancer Hotspots workbook is protein-level, so the recurrent TERT promoter va
 
 This matters more in v2, because `SpliceAI=1` (section 2) makes each VEP request somewhat heavier.
 
+**Implemented (2026-12-04).** `VEP_MAX_RETRIES` (default 3), `VEP_RETRY_DELAY_SECONDS` (default 1.0, linear backoff unless `Retry-After` is given), `VEP_MIN_REQUEST_INTERVAL_SECONDS` (default 0, pacing off). Non-retryable statuses (e.g. 400) move straight to the next query form, as before. `annotationError.failures` records, per query form, the cause (e.g. `HTTP 429 after 4 attempts`, `HTTP 400 (Unable to parse HGVS notation)`, `timeout (ReadTimeout) after 4 attempts`), HTTP status, and attempts; the causes are also in `annotationError.message`. `/summarizeEvidence` has a new top-level `annotationError` field (null unless annotation failed). The FHIR Observation is unchanged. The ClinVar retry code was left as is.
+
 ### 5.6 AI-assisted offline curation (optional)
 
 Calling an AI agent at prediction time for literature lookup is **not** proposed:
@@ -590,7 +593,7 @@ Do the non-scoring changes (step 3) before the scoring changes (step 4), especia
    - OM1 builder uses the OncoKB roles instead of `genes.txt` and re-applies the extracted ranges (5.3)
    - machine-readable manifests for each source (section 4)
 3. **Non-scoring changes:**
-   - VEP retry with backoff and `Retry-After`; record the failure cause in `annotationError` and the evidence summary (5.5)
+   - VEP retry with backoff and `Retry-After`; record the failure cause in `annotationError` and the evidence summary (5.5). **Done (2026-12-04)**
    - echo `tumorType` in `/summarizeEvidence` and as a FHIR extension (section 3)
    - single version constant used by FastAPI, `Observation.method`, `algorithmVersion`, `/` and `/health` (section 4)
    - curated-data snapshot dates in `matchedData` and `/health` (section 4)
@@ -740,7 +743,7 @@ All changes are additive: no element is removed or renamed, and the Observation/
 | `Observation.dataAbsentReason` | present when a prediction was unavailable | same; expected to occur less often |
 | Batch `Bundle` | one Observation per variant | unchanged; each Observation carries its own `tumor-type` extension when supplied |
 
-`/summarizeEvidence` gains fields (e.g. `tumorType`, `algorithmVersion`, more provenance), but the MTB app displays its output as-is, so no MTB change is needed.
+`/summarizeEvidence` gains fields (e.g. `tumorType`, `algorithmVersion`, `annotationError`, more provenance), but the MTB app displays its output as-is, so no MTB change is needed.
 
 ### MTB app actions
 

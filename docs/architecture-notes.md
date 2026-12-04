@@ -39,7 +39,8 @@
 
 - `normalizedVariant` embeds the current internal normalization model without renaming its fields.
 - `annotationStatus` is currently `complete` or `failed`.
-- `annotationError` is present when VEP annotation fails and currently captures the source, message, and attempted query forms.
+- `annotationError` is present when VEP annotation fails and captures the source, message, attempted query forms, and `failures`: per query form, the cause (`HTTP <status>` with VEP's error text where given, timeout, or network error), `httpStatus`, and number of `attempts`.
+- Each VEP query form is retried on timeouts, network errors, 429, and 5xx, honoring `Retry-After` and otherwise backing off linearly. Other statuses (e.g. 400 for an HGVS form VEP cannot parse) move on to the next query form without retrying. Settings: `VEP_MAX_RETRIES` (default 3), `VEP_RETRY_DELAY_SECONDS` (default 1.0), and optional pacing via `VEP_MIN_REQUEST_INTERVAL_SECONDS` (default 0, off), mirroring the `NCBI_*` settings used for ClinVar.
 - `basicAnnotation.mostSevereConsequence` comes from VEP `most_severe_consequence`.
 - `basicAnnotation.transcriptConsequences` keeps only RefSeq transcript rows whose `transcript_id` starts with `NM_`.
 - Each retained transcript consequence currently includes `transcriptRefSeq`, `consequenceTerms`, `proteinStart`, `proteinEnd`, `aminoAcids`, `proteinHgvs`, `proteinEventType`, `rawProteinHgvs`, and `isManeSelect`.

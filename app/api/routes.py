@@ -106,7 +106,8 @@ def predict_single(
         "ClinGen Allele Registry, annotates it through Ensembl VEP, and returns "
         "the internal AnnotatedVariant JSON shape. If annotation fails, the "
         "response still returns NormalizedVariant data plus annotation failure "
-        "metadata."
+        "metadata, including the failure cause for each VEP query form. VEP calls "
+        "are retried on timeouts, network errors, 429, and 5xx responses."
     ),
 )
 def annotate_single(
@@ -133,7 +134,8 @@ def annotate_single(
         "Ensembl VEP, evaluates the currently implemented evidence pipelines, "
         "and returns the raw evidence summary JSON before FHIR Observation mapping. "
         "If no evidence lanes are evaluable, the summary exposes a top-level "
-        "data-absent reason and no final score or classification. "
+        "data-absent reason and no final score or classification; if VEP annotation "
+        "failed, `annotationError` gives the cause for each query form. "
         "Also accepts an optional `tumorType` query parameter used by context-dependent evidence rules."
     ),
 )
