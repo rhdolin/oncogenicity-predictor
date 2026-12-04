@@ -1,0 +1,9 @@
+{
+  "source": "OP2 tumor-type rules (curated in this repository)",
+  "sourceUrl": "",
+  "snapshotDate": "2026-09-16",
+  "snapshotDateBasis": "date the file was last changed in this repository",
+  "sourceVersion": "",
+  "notes": "Small hand-maintained table (tumorType, geneSymbol, optional MANE protein HGVS). Used by the OP2 lane.",
+  "sha256": "0a2aaec7f0d110c68a8671d0ca64d8cae13a401af8fc4351d57d575243abfa4f"
+}

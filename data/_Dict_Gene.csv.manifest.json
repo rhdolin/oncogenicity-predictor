@@ -1,0 +1,9 @@
+{
+  "source": "Gene dictionary (oncogene / TSG role columns)",
+  "sourceUrl": "",
+  "snapshotDate": "2026-09-15",
+  "snapshotDateBasis": "date the file was committed to this repository; upstream source and date were not recorded",
+  "sourceVersion": "",
+  "notes": "Provenance of the role columns is not documented. Gene roles move to the OncoKB Cancer Gene List in v2 (docs/v2-design.md section 5.1).",
+  "sha256": "67c93c65caf3c0cfcc188c3c6db60a05ca1cf08aa61b5d4522be4f510c57e91b"
+}

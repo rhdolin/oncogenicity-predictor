@@ -1,0 +1,9 @@
+{
+  "source": "Cancer Hotspots (v2 workbook)",
+  "sourceUrl": "https://www.cancerhotspots.org/#/home",
+  "snapshotDate": "2026-09-14",
+  "snapshotDateBasis": "date the file was committed to this repository; the original download date was not recorded",
+  "sourceVersion": "v2",
+  "notes": "Static workbook; not refreshed upstream. Used by the hotspot lane.",
+  "sha256": "bfbf613713cc0195b68aa0753933ac61d0f2ad605eb859d657c8592dde927ff2"
+}

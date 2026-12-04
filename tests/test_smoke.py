@@ -224,7 +224,12 @@ def test_root_exposes_docs() -> None:
 
 
 def test_health_and_openapi_report_algorithm_version() -> None:
-    assert client.get("/health").json() == {"status": "ok", "algorithmVersion": ALGORITHM_VERSION}
+    health = client.get("/health").json()
+    assert health["status"] == "ok"
+    assert health["algorithmVersion"] == ALGORITHM_VERSION
+    assert set(health["dataSnapshots"]) == {"cancerHotspots", "clinmave", "geneRoles", "om1Domains", "op2Rules"}
+    for snapshot in health["dataSnapshots"].values():
+        assert snapshot["snapshotDate"]
     assert client.get("/openapi.json").json()["info"]["version"] == ALGORITHM_VERSION
 
 
@@ -337,6 +342,24 @@ def test_summarize_evidence_echoes_tumor_type_and_algorithm_version() -> None:
     assert without_tumor["tumorType"] is None
     assert without_tumor["algorithmVersion"] == ALGORITHM_VERSION
     assert without_tumor["annotationError"] is None
+
+
+def test_summarize_evidence_records_data_snapshots_per_lane() -> None:
+    evidence = client.get("/summarizeEvidence", params={"variant": "NM_004119.3:c.2073T>G"}).json()[
+        "oncogenicityEvidence"
+    ]
+    expected = {
+        "hotspots": {"cancerHotspots"},
+        "predictive": {"geneRoles"},
+        "om1": {"om1Domains"},
+        "op2": {"op2Rules"},
+        "functional": {"clinmave", "geneRoles"},
+    }
+    for lane, sources in expected.items():
+        matched = evidence[lane]["matchedData"]
+        assert matched is not None, lane
+        assert set(matched["dataSnapshots"]) == sources, lane
+    assert "dataSnapshots" not in (evidence["population"]["matchedData"] or {})
 
 
 def test_annotate_single_returns_annotated_variant() -> None:

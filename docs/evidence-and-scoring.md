@@ -62,7 +62,7 @@ Current field meanings:
 - `status`: currently constrained to `applied`, `suppressed`, or `not_available`
 - `suppressionReason`: top-level explanation when a matched criterion is excluded from final scoring
 - `source`: immediate source or pipeline label used by the rule
-- `matchedData`: structured audit trail for the decision when available
+- `matchedData`: structured audit trail for the decision when available. Lanes that consult curated local data (hotspots, predictive, OM1, OP2, functional) include `matchedData.dataSnapshots`, giving the snapshot date (and source version, where known) of each source used, e.g. `{"clinmave": {"source": "ClinMAVE", "snapshotDate": "2026-12-04"}}`
 - `dataAbsentReason`: reason token used when the pipeline is not available
 
 Current status semantics are intentionally narrow:

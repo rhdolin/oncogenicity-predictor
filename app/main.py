@@ -8,6 +8,7 @@ processing logic; that behavior lives in the route and service layers.
 from fastapi import FastAPI
 
 from app.api.routes import router as api_router
+from app.services.data_snapshots import get_data_snapshots
 from app.version import ALGORITHM_VERSION
 
 
@@ -69,8 +70,11 @@ def root() -> dict:
     "/health",
     tags=["Service"],
     summary="Health check",
-    description="Returns a lightweight readiness response, with the algorithm version, for uptime checks and Render health probes.",
+    description=(
+        "Returns a lightweight readiness response for uptime checks and Render health probes, "
+        "with the algorithm version and the snapshot date of each curated data source."
+    ),
 )
 def health() -> dict:
     """Return a lightweight readiness response for uptime checks."""
-    return {"status": "ok", "algorithmVersion": ALGORITHM_VERSION}
+    return {"status": "ok", "algorithmVersion": ALGORITHM_VERSION, "dataSnapshots": get_data_snapshots()}

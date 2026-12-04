@@ -86,7 +86,7 @@ Render will:
 
 - install dependencies with `pip install -r requirements.txt`
 - start the API with `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-- check service health at `/health`
+- check service health at `/health`, which also reports the algorithm version and the snapshot date of each curated data source
 
 After deployment, the interactive API docs should be available at `/docs` on the Render URL, currently https://oncogenicity-predictor.onrender.com/docs.
 

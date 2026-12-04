@@ -592,11 +592,11 @@ Do the non-scoring changes (step 3) before the scoring changes (step 4), especia
    - CIViC oncogenicity-assertion snapshot script and file (5.8)
    - OM1 builder uses the OncoKB roles instead of `genes.txt` and re-applies the extracted ranges (5.3)
    - machine-readable manifests for each source (section 4)
-3. **Non-scoring changes:**
+3. **Non-scoring changes: done (2026-12-04).**
    - VEP retry with backoff and `Retry-After`; record the failure cause in `annotationError` and the evidence summary (5.5). **Done (2026-12-04)**
    - echo `tumorType` in `/summarizeEvidence` and as a FHIR extension (section 3). **Done (2026-12-04)**
    - single version constant used by FastAPI, `Observation.method`, `algorithmVersion`, `/` and `/health` (section 4). **Done (2026-12-04):** `ALGORITHM_VERSION` in `app/version.py`, set to `2.0.0-dev` during development so no interim output is labelled as the release; evaluation output metadata is added with the evaluation output-directory option (step 7)
-   - curated-data snapshot dates in `matchedData` and `/health` (section 4)
+   - curated-data snapshot dates in `matchedData` and `/health` (section 4). **Done (2026-12-04):** `matchedData.dataSnapshots` per lane, `dataSnapshots` in `/health`. Manifests were added for the Cancer Hotspots workbook, `op2_rules.csv`, and `_Dict_Gene.csv`, whose original download dates were never recorded, so their snapshot date is the date they entered the repository (stated in each manifest). Sources added in step 4 join this list as they are wired in. The optional staleness flag was not implemented
    - ~~ClinMAVE downloader: check that a gene exists before exporting; stop writing `genes.txt` (5.2)~~ done in step 2
 4. **Scoring changes:**
    - SpliceAI: add `SpliceAI=1` to VEP, the SBP2 check (≤ 0.10), and the OP1 splicing line (≥ 0.20) (section 2)

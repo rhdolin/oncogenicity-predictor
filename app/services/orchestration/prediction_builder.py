@@ -11,6 +11,7 @@ from app.models.prediction import (
     OncogenicityPredictionSummary,
 )
 from app.models.tumor_types import TumorType
+from app.services.data_snapshots import attach_data_snapshots
 from app.version import ALGORITHM_VERSION
 from app.services.evidence import (
     build_computational_evidence,
@@ -36,14 +37,17 @@ def build_prediction_summary_from_annotated_variant(
     evidence = OncogenicityEvidence(
         population=build_population_evidence(annotated_variant),
         computational=build_computational_evidence(annotated_variant),
-        hotspots=build_hotspots_evidence(annotated_variant),
-        predictive=build_predictive_evidence(
-            annotated_variant,
-            tumor_type=tumor_type,
+        hotspots=attach_data_snapshots("hotspots", build_hotspots_evidence(annotated_variant)),
+        predictive=attach_data_snapshots(
+            "predictive",
+            build_predictive_evidence(annotated_variant, tumor_type=tumor_type),
         ),
-        om1=build_om1_evidence(annotated_variant),
-        op2=build_op2_evidence(annotated_variant, tumor_type=tumor_type),
-        functional=build_functional_evidence(annotated_variant, tumor_type=tumor_type),
+        om1=attach_data_snapshots("om1", build_om1_evidence(annotated_variant)),
+        op2=attach_data_snapshots("op2", build_op2_evidence(annotated_variant, tumor_type=tumor_type)),
+        functional=attach_data_snapshots(
+            "functional",
+            build_functional_evidence(annotated_variant, tumor_type=tumor_type),
+        ),
     )
 
     adjusted_evidence = apply_evidence_interaction_rules(evidence)
