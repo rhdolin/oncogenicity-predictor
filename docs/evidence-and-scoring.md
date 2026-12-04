@@ -309,13 +309,14 @@ to transcript HGVS strings like:
 
 - `NM_000051.4:c.283C>T`
 
-The pipeline then performs exact equality matching against `mane_select_b38`.
+The pipeline first performs exact equality matching against `mane_select_b38`, then, for missense variants only, a protein-level fallback.
 
 ### Current Match Policy
 
-- primary and only v1 match key: `normalizedVariant.transcript_hgvs.mane_select_b38`
-- match requires exact string equality after ClinMAVE identifier normalization
-- no fallback to alternate transcript, protein, or genomic matching in v1
+- primary match key: `normalizedVariant.transcript_hgvs.mane_select_b38`, by exact string equality after ClinMAVE identifier normalization
+- protein-level fallback, only if the exact match finds nothing and the most severe consequence is `missense_variant`: match ClinMAVE rows with the same three-letter missense change (parsed from the `(p.…)` part of the ClinMAVE `Identifier`, e.g. `p.Arg175His`) on the same transcript accession, ignoring version. A different nucleotide change producing the same amino-acid change therefore matches. Synonymous, truncating, and indel variants use exact matching only
+- `matchedData.matchType` records `exact` or `protein`; `matchingClinmaveIdentifiers` lists the matched rows, `maneSelectB38` is the queried variant and `clinmaveTranscriptHgvs` the matched ClinMAVE row's transcript HGVS
+- no fallback to alternate transcripts or genomic matching
 - if the queried gene is not present in the retained ClinMAVE panel, return `not_available`
 - if the gene is present but the variant is not found, return `not_available`
 
@@ -349,7 +350,7 @@ Genes resolve to oncogene or tumor suppressor gene using the OncoKB Cancer Gene 
 - tumor suppressor gene + `Functionally normal` -> `SBS2`, score `-4`
 - oncogene + `Loss-of-function` -> score `0`, `applied`
 - tumor suppressor gene + `Gain-of-function` -> score `0`, `applied`
-- conflicting ClinMAVE classifications for the same exact matched transcript HGVS -> score `0`, `applied`
+- conflicting ClinMAVE classifications among the matched rows (exact or protein-level) -> score `0`, `applied`
 
 ### Current Availability Semantics
 
@@ -360,7 +361,7 @@ Genes resolve to oncogene or tumor suppressor gene using the OncoKB Cancer Gene 
 - `not_available` when the gene is supported but the variant is not found
 - `not_available` when tumor-type context is required but missing or unresolved
 - `applied` when a ClinMAVE row is found and evaluated, including score `0` outcomes
-- `applied` when exact-match ClinMAVE rows are found but contain conflicting classifications, in which case the statement explains that no functional rule is applied
+- `applied` when matched ClinMAVE rows are found but contain conflicting classifications, in which case the statement explains that no functional rule is applied
 
 ### Current Data Access Strategy
 
@@ -551,6 +552,6 @@ The final client-facing result does not embed `AnnotatedVariant` or `NormalizedV
 
 ## Known v1 Gaps
 
-- some evidence policies remain intentionally narrow, especially exact-match functional lookups and the small curated OP2 rule table
+- some evidence policies remain intentionally narrow, especially transcript-specific functional lookups (exact match plus a missense protein-level fallback) and the small curated OP2 rule table
 - many disease-specific, gene-specific, and expert-panel-specific caveats remain documented limitations rather than automated logic
 - generic thresholds and rule mappings are still used in places where mature frameworks apply narrower population, transcript, domain, or assay-specific exceptions

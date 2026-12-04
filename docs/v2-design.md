@@ -604,7 +604,7 @@ Do the non-scoring changes (step 3) before the scoring changes (step 4), especia
 4. **Scoring changes:**
    - SpliceAI: add `SpliceAI=1` to VEP, the SBP2 check (≤ 0.10), and the OP1 splicing line (≥ 0.20) (section 2). **Done (2026-12-04)**
    - gene roles from OncoKB, replacing the dictionary roles; dual-role OVS1 policy (5.1). **Done (2026-12-04)**
-   - functional lane: protein-level matching fallback, reading compressed ClinMAVE files (5.2)
+   - functional lane: protein-level matching fallback, reading compressed ClinMAVE files (5.2). **Done (2026-12-04);** compressed reading was done in step 2. ClinMAVE rows whose `Identifier` is a multi-nucleotide change with a plain missense protein outcome (e.g. `c.…delins… (p.Arg175His)`) are included in the protein index, since the fallback matches on the amino-acid change
    - hotspot lane: use the higher count of Cancer Hotspots and the supplement (OM3/OS3 only), plus the TERT non-coding table matched on genomic position (5.4, 5.7)
    - predictive lane: CIViC assertions as a second OS1/OM4 source (5.8)
 5. **Refresh automation:** the single refresh command and the monthly GitHub Actions job that opens a pull request when data changes (section 4).

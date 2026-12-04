@@ -1147,6 +1147,102 @@ def test_functional_atm_normal_match_applies_sbs2(
     assert functional_evidence["evidenceCode"] == "SBS2"
 
 
+CLINMAVE_HEADER = (
+    '"Identifier","Chrom","Position","Ref/Alt","Gene name","Score","Dataset ID","Molecular consequence",'
+    '"Functional description","Phenotype","Cross-assay hits","Functional classification","ClinVar information",'
+    '"Population frequency","TCGA summary","MAVE technique","Mutagenesis strategy","Publication"\n'
+)
+
+
+def _clinmave_row(identifier: str, classification: str, dataset: str = "dataset0001") -> str:
+    return (
+        f'"{identifier}","chr13","28027222","A/T","FLT3","1.0","{dataset}","Missense","desc","pheno","1",'
+        f'"{classification}","","","NA","Deep Mutational Scanning","Saturation mutagenesis","12345678"\n'
+    )
+
+
+def _functional_with_clinmave_rows(monkeypatch: pytest.MonkeyPatch, tmp_path, rows: list[str], vep_record=None) -> dict:
+    clinmave_dir = tmp_path / "clinmave"
+    clinmave_dir.mkdir()
+    _write_gzip_text(clinmave_dir / "variants.FLT3.csv.gz", CLINMAVE_HEADER + "".join(rows))
+    monkeypatch.setattr(functional, "CLINMAVE_DATA_DIR", clinmave_dir)
+    functional._GENE_INDEX_CACHE.clear()
+    if vep_record is not None:
+        monkeypatch.setattr(variant_annotator, "fetch_vep_annotation_record", lambda normalized_variant: vep_record)
+    body = client.get("/summarizeEvidence", params={"variant": "NM_004119.3:c.2073T>G"}).json()
+    return body["oncogenicityEvidence"]["functional"]
+
+
+def test_functional_protein_fallback_matches_same_missense_change(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    functional_evidence = _functional_with_clinmave_rows(
+        monkeypatch,
+        tmp_path,
+        [
+            _clinmave_row("NM_004119.2(FLT3):c.2073T>A (p.Phe691Leu)", "Gain-of-function"),
+            _clinmave_row("NM_004119.3(FLT3):c.2071T>C (p.Phe691Ser)", "Loss-of-function"),
+        ],
+    )
+    assert functional_evidence["evidenceCode"] == "OS2"
+    assert functional_evidence["matchedData"]["matchType"] == "protein"
+    assert functional_evidence["matchedData"]["matchingClinmaveIdentifiers"] == [
+        "NM_004119.2(FLT3):c.2073T>A (p.Phe691Leu)"
+    ]
+    assert functional_evidence["matchedData"]["maneSelectB38"] == "NM_004119.3:c.2073T>G"
+    assert functional_evidence["matchedData"]["clinmaveTranscriptHgvs"] == "NM_004119.2:c.2073T>A"
+
+
+def test_functional_exact_match_takes_precedence_over_protein_match(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    functional_evidence = _functional_with_clinmave_rows(
+        monkeypatch,
+        tmp_path,
+        [
+            _clinmave_row("NM_004119.3(FLT3):c.2073T>G (p.Phe691Leu)", "Functionally normal"),
+            _clinmave_row("NM_004119.3(FLT3):c.2073T>A (p.Phe691Leu)", "Gain-of-function"),
+        ],
+    )
+    assert functional_evidence["evidenceCode"] == "SBS2"
+    assert functional_evidence["matchedData"]["matchType"] == "exact"
+    assert functional_evidence["matchedData"]["matchingRowCount"] == 1
+
+
+def test_functional_protein_fallback_conflicting_rows_score_zero(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    functional_evidence = _functional_with_clinmave_rows(
+        monkeypatch,
+        tmp_path,
+        [
+            _clinmave_row("NM_004119.3(FLT3):c.2073T>A (p.Phe691Leu)", "Gain-of-function", "dataset0001"),
+            _clinmave_row("NM_004119.3(FLT3):c.2071_2073delinsCTA (p.Phe691Leu)", "Functionally normal", "dataset0002"),
+        ],
+    )
+    assert functional_evidence["status"] == "applied"
+    assert functional_evidence["score"] == 0
+    assert functional_evidence["matchedData"]["matchType"] == "protein"
+    assert "protein change p.Phe691Leu" in functional_evidence["evidenceStatement"]
+
+
+def test_functional_protein_fallback_requires_same_transcript_and_missense(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    other_transcript = _functional_with_clinmave_rows(
+        monkeypatch,
+        tmp_path,
+        [_clinmave_row("NM_999999.1(FLT3):c.2073T>A (p.Phe691Leu)", "Gain-of-function")],
+    )
+    assert other_transcript["status"] == "not_available"
+    assert other_transcript["matchedData"]["proteinChangeChecked"] == "p.Phe691Leu"
+
+    synonymous_record = {**VEP_SAMPLE_RECORD, "most_severe_consequence": "synonymous_variant"}
+    (tmp_path / "clinmave").rename(tmp_path / "clinmave_old")
+    synonymous = _functional_with_clinmave_rows(
+        monkeypatch,
+        tmp_path,
+        [_clinmave_row("NM_004119.3(FLT3):c.2073T>A (p.Phe691Leu)", "Gain-of-function")],
+        vep_record=synonymous_record,
+    )
+    assert synonymous["status"] == "not_available"
+    assert synonymous["matchedData"]["proteinChangeChecked"] is None
+
+
 def test_functional_gata3_requires_tumor_type(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     clinmave_dir = tmp_path / "clinmave"
     clinmave_dir.mkdir()

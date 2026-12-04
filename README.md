@@ -146,11 +146,11 @@ Current functional evidence behavior includes:
 
 - local ClinMAVE-backed lookup from gzip-compressed per-gene exports, `data/clinmave/variants.<GENE>.csv.gz`
 - lazy per-gene CSV loading with in-process caching on first use
-- exact transcript-HGVS matching against `normalizedVariant.transcript_hgvs.mane_select_b38`
+- exact transcript-HGVS matching against `normalizedVariant.transcript_hgvs.mane_select_b38`, then, for missense variants with no exact match, a protein-level fallback on the same amino-acid change and transcript accession
 - `OS2` for oncogene plus gain-of-function and tumor suppressor gene plus loss-of-function
 - `SBS2` score `-4` for functionally normal variants in resolved oncogene or tumor suppressor gene contexts
 - score `0` with `applied` status for opposite-direction abnormal functional results
-- score `0` with `applied` status when ClinMAVE contains conflicting functional classifications for the same exact matched variant
+- score `0` with `applied` status when ClinMAVE contains conflicting functional classifications for the matched variant
 - `not_available` when ClinMAVE does not provide usable evidence for the queried gene, variant, or tumor-type context
 - optional `tumorType` support on evidence and prediction endpoints for context-dependent genes such as `GATA3`
 
