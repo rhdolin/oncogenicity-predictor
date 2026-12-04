@@ -1,0 +1,46 @@
+{
+  "algorithmVersion": "2.0.0-dev",
+  "runDate": "2026-12-04",
+  "referenceSet": "evaluation/variantLists/variantListMaster.csv",
+  "sourceFilter": "ClinVar",
+  "rows": 316,
+  "predictionsUnavailable": 0,
+  "dataSnapshots": {
+    "cancerHotspots": {
+      "source": "Cancer Hotspots (v2 workbook)",
+      "snapshotDate": "2026-09-14",
+      "sourceVersion": "v2"
+    },
+    "civicAssertions": {
+      "source": "CIViC oncogenicity assertions (GraphQL API)",
+      "snapshotDate": "2026-12-04"
+    },
+    "clinmave": {
+      "source": "ClinMAVE",
+      "snapshotDate": "2026-12-04",
+      "earliestSnapshotDate": "2026-12-03"
+    },
+    "geneRoles": {
+      "source": "OncoKB Cancer Gene List",
+      "snapshotDate": "2026-12-04",
+      "sourceVersion": "v7.8"
+    },
+    "hotspotSupplement": {
+      "source": "cBioPortal public API (patients deduplicated across cohorts)",
+      "snapshotDate": "2026-12-04"
+    },
+    "nonCodingHotspots": {
+      "source": "Non-coding hotspot table (TERT promoter)",
+      "snapshotDate": "2026-12-03",
+      "sourceVersion": "MSK-IMPACT 2017 (study msk_impact_2017)"
+    },
+    "om1Domains": {
+      "source": "ClinGen CSPEC PM1/OM1 rule text",
+      "snapshotDate": "2026-12-04"
+    },
+    "op2Rules": {
+      "source": "OP2 tumor-type rules (curated in this repository)",
+      "snapshotDate": "2026-09-16"
+    }
+  }
+}

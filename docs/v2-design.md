@@ -610,7 +610,7 @@ Do the non-scoring changes (step 3) before the scoring changes (step 4), especia
    - predictive lane: CIViC assertions as a second OS1/OM4 source (5.8). **Done (2026-12-04):** OS1 matches by ClinGen Allele Registry ID or gene + protein change, and applies only to variants with a protein change (as for ClinVar); a CIViC match applies even if the ClinVar lookup fails. Live: FLT3 D835Y → OS1 (CIViC AID216), Likely Oncogenic
 5. **Refresh automation:** the single refresh command and the monthly GitHub Actions job that opens a pull request when data changes (section 4). **Done (2026-12-04):** `python -m app.services.utilities.refresh_data` (OncoKB, ClinMAVE, CIViC, hotspot supplement; continues past a failing source and reports it) and `.github/workflows/data-refresh.yml` (1st of each month, 06:00 UTC, plus manual runs). The pull request description lists changed sources, a draft changelog entry, failures, and reminders for the sources not refreshed automatically. Bob must enable "Allow GitHub Actions to create and approve pull requests" in the repository settings; scheduled runs start once the workflow is on the default branch (after v2 is merged)
 6. **Tests** for each change. For external calls (VEP retry, cBioPortal, CIViC), use stubbed responses.
-7. **Evaluate** on v2 and compare against the existing v1 outputs (section 8). Review every variant whose classification changed. Thresholds are **not** adjusted after seeing results (section 6).
+7. **Evaluate** on v2 and compare against the existing v1 outputs (section 8). **Done (2026-12-04);** results in section 8. Review every variant whose classification changed. Thresholds are **not** adjusted after seeing results (section 6).
 8. **Update all relevant documentation** to describe v2:
    - `README.md`: current scope, endpoint and response descriptions (`tumorType` echo, `algorithmVersion`), SBP2 and OP1 splicing behaviour, and the adopted section 5 changes
    - `docs/evidence-and-scoring.md`: all rule changes, thresholds with their rationale (section 6), and prediction rendering (`tumorType` extension)
@@ -652,6 +652,16 @@ Do the non-scoring changes (step 3) before the scoring changes (step 4), especia
 | **Total** | **~25 of 78 rescued (~32%)** |
 
 If the real v2 results differ markedly from these expectations, treat it as a likely implementation bug to investigate, not a result to accept.
+
+**Results (2026-12-04, after the fixes below):** see [evaluation-review-v2.md](../evaluation/output/v2/evaluation-review-v2.md) and [comparison-v1-v2.md](../evaluation/output/v2/comparison-v1-v2.md).
+
+| Reference set | Category agreement (v1 → v2) | Oncogenic undercalls (v1 → v2) | Unavailable (v1 → v2) |
+| --- | --- | --- | --- |
+| Horak | 71.3% → 78.7% | 24 → 14 | 0 → 0 |
+| OncoV1Manual | 71.9% → 80.7% | 29 → 14 | 0 → 0 |
+| ClinVar | 88.2% → 88.0% (like-for-like 87.5%) | 25 → 19 | 20 → 0 |
+
+31 of the 78 v1 undercalls were rescued (expected ~25), with 1 new undercall (KRAS delins; predicted interaction effect) and 12 new overcalls, all attributed (most predicted, accepted as designed, or caused by the ClinVar reference snapshot being older than current ClinVar). Every changed variant is attributed to a cause.
 
 **Findings from the first v2 run (Horak, 2026-12-04) and decisions:**
 

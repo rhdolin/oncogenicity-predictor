@@ -65,6 +65,14 @@ python evaluation/runEvaluation.py --reference-set evaluation/variantLists/varia
 python evaluation/runEvaluation.py --output-dir evaluation/output/v2 --label OncoV1Manual
 ```
 
+To compare two runs and attribute every changed classification to its cause:
+
+```bash
+python evaluation/compareVersions.py --baseline-dir evaluation/output --candidate-dir evaluation/output/v2 --out evaluation/output/v2/comparison-v1-v2.md
+```
+
+The v2 review is `evaluation/output/v2/evaluation-review-v2.md`.
+
 ## Output Files
 
 ### `evaluation/output/oncogenicityPredictions.csv`
