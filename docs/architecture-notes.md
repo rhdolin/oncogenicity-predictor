@@ -33,7 +33,7 @@
 - `representative_transcript_hgvs` is currently populated from the best available NCBI RefSeq transcript in this order: `mane_select_b38`, then `canonical_b37`, then the first `NM_` transcript returned by ClinGen.
 - `mane_select_b38` is populated from ClinGen when available; if ClinGen does not provide MANE Select, the annotation step can backfill it from VEP `hgvsc` on the MANE-marked RefSeq transcript row and mark `mane_select_b38_source` as `vep`.
 - Coordinate normalization currently emits `chrM` for mitochondrial variants, and uses `23` for X plus `24` for Y in `chrom_num`.
-- The VEP query strategy for v1 is intentionally narrow: try `genomic_hgvs.GRCh38` first, then `transcript_hgvs.mane_select_b38`, and stop there.
+- The VEP query strategy is intentionally narrow: try `genomic_hgvs.GRCh38` first, then `transcript_hgvs.mane_select_b38`, and stop there (each form retried on transient failures).
 
 ## Current AnnotatedVariant Slice
 
@@ -143,4 +143,4 @@ Notes:
 - Prediction success/failure is currently expressed through the internal summary surface rather than by embedding the internal annotation result into the clinician-facing FHIR output.
 - FHIR rendering currently lives in `app/services/fhir/observation_builder.py` and is intentionally lightweight rather than profile-complete.
 
-Deferred caveats worth future implementation are currently documented in the evidence-and-scoring spec rather than automated. More broadly, v1 intentionally leaves many disease-specific, gene-specific, and expert-panel-specific caveats unimplemented in favor of a smaller reproducible automated core. The highest-value deferred items remain `OVS1` splice and 3' end nuance, splicing-aware suppression of protein-level criteria, hotspot caution for truncating-driven hotspots, functional evidence downgrading, hereditary predisposition population-threshold overrides, and other expert-panel exception logic.
+Deferred caveats worth future implementation are currently documented in the evidence-and-scoring spec rather than automated. More broadly, the algorithm intentionally leaves many disease-specific, gene-specific, and expert-panel-specific caveats unimplemented in favor of a smaller reproducible automated core. The highest-value deferred items remain `OVS1` splice and 3' end nuance, splicing-aware suppression of protein-level criteria, hotspot caution for truncating-driven hotspots, functional evidence downgrading, hereditary predisposition population-threshold overrides, and other expert-panel exception logic.

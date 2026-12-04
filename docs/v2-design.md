@@ -1,6 +1,6 @@
 # Oncogenicity Predictor v2 Design
 
-Status: **Approved; implementation in progress (branch `v2`, started 2026-12-04).**
+Status: **Implemented on branch `v2` (2026-12-04); pending release as v2.0.0.** Deviations from this design are listed at the end of section 7.
 Last updated: 2026-12-02
 
 ## 1. Purpose
@@ -611,7 +611,7 @@ Do the non-scoring changes (step 3) before the scoring changes (step 4), especia
 5. **Refresh automation:** the single refresh command and the monthly GitHub Actions job that opens a pull request when data changes (section 4). **Done (2026-12-04):** `python -m app.services.utilities.refresh_data` (OncoKB, ClinMAVE, CIViC, hotspot supplement; continues past a failing source and reports it) and `.github/workflows/data-refresh.yml` (1st of each month, 06:00 UTC, plus manual runs). The pull request description lists changed sources, a draft changelog entry, failures, and reminders for the sources not refreshed automatically. Bob must enable "Allow GitHub Actions to create and approve pull requests" in the repository settings; scheduled runs start once the workflow is on the default branch (after v2 is merged)
 6. **Tests** for each change. For external calls (VEP retry, cBioPortal, CIViC), use stubbed responses.
 7. **Evaluate** on v2 and compare against the existing v1 outputs (section 8). **Done (2026-12-04);** results in section 8. Review every variant whose classification changed. Thresholds are **not** adjusted after seeing results (section 6).
-8. **Update all relevant documentation** to describe v2:
+8. **Update all relevant documentation** to describe v2 (**done 2026-12-04**, updated alongside each change, with a final consistency pass):
    - `README.md`: current scope, endpoint and response descriptions (`tumorType` echo, `algorithmVersion`), SBP2 and OP1 splicing behaviour, and the adopted section 5 changes
    - `docs/evidence-and-scoring.md`: all rule changes, thresholds with their rationale (section 6), and prediction rendering (`tumorType` extension)
    - `docs/architecture-notes.md`: VEP `SpliceAI=1` and retry, new data sources and annotation fields, version plumbing, snapshot dates
@@ -625,6 +625,19 @@ Do the non-scoring changes (step 3) before the scoring changes (step 4), especia
     - read the predictor version from `Observation.method.coding[0].version`, not from the method text
     - update MTB documentation and UI text that mentions the predictor version (e.g. the oncogenicity predictor dialog box stating "v1"), ideally displaying the version from the response
     - revisit how predictions are stored and purged in the FHIR server
+
+### Deviations from the design during implementation (2026-12-04)
+
+- **OncoKB list is downloaded automatically** from OncoKB's public API (no key), so it is part of the monthly refresh rather than a manual step. The download (data version v7.8) adds roles for FOXO4 and FSTL3 compared with the MTB app's copy, so the ClinMAVE panel is 202 genes, not 201.
+- **Manifests are JSON** (`<file>.manifest.json`; ClinMAVE: `download-manifest.csv` plus a generated `SOURCE.md`), and writers only rewrite changed data.
+- **Sanity gate** added to every downloader (section 4, item 2a), decided during implementation.
+- **Version constant is `2.0.0-dev`** until release.
+- **`/summarizeEvidence` gains `annotationError`** (VEP failure causes), in addition to `tumorType` and `algorithmVersion`.
+- **Dual-role OVS1** does not apply when the supplied tumor type maps the gene to oncogene (5.1 clarification).
+- **ClinVar OS1/OM4 match on the record's title protein change**, and OM4 requires a missense candidate (pre-existing bug found in evaluation).
+- **CADD is taken from the VEP CADD plugin only** (`CADD=1`), never from dbNSFP's same-named fields (pre-existing bug found in evaluation).
+- **Evaluation tooling:** `runEvaluation.py` options and metadata, and `evaluation/compareVersions.py` for attributed v1/v2 comparison.
+- **`data/_Dict_Gene.csv` is no longer read by the code** (roles come from OncoKB). It is kept in the repository for now.
 
 ## 8. Evaluation Plan
 

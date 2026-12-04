@@ -4,7 +4,7 @@
 
 The local evaluation workflow compares the current FHIR prediction output against a curated reference set.
 
-For v1, evaluation is intentionally based on the final surfaced FHIR criteria, overall score, and overall classification rather than on the full internal reasoning state. The full internal summary is still preserved in the output table for deep-dive review.
+Evaluation is intentionally based on the final surfaced FHIR criteria, overall score, and overall classification rather than on the full internal reasoning state. The full internal summary is still preserved in the output table for deep-dive review.
 
 ## Input Files
 

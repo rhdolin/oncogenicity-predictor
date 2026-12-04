@@ -4,6 +4,8 @@
 
 This document is the working specification for the oncogenicity evidence pipelines, the current overall score aggregation layer, and the current single-Observation prediction rendering.
 
+It describes algorithm version 2 (`ALGORITHM_VERSION` in `app/version.py`; changes listed in [CHANGELOG.md](../CHANGELOG.md)). The version 1 rules are in this file at the `v1.0.0` tag.
+
 - The architecture document describes where evidence and scoring fit in the system.
 - This document defines the rule logic, data dependencies, and response semantics for each evidence pipeline.
 - The final client-facing prediction payload does not include `AnnotatedVariant` or `NormalizedVariant` objects.
@@ -97,7 +99,7 @@ The current predictor implementation collapses VEP population output into:
 
 These values are derived from Ensembl REST VEP `colocated_variants[].frequencies` fields.
 
-More specifically, the repository does not query a standalone gnomAD release directly. It calls the current-assembly Ensembl REST VEP endpoint and uses the gnomAD frequency fields that VEP returns. In v1 that means:
+More specifically, the repository does not query a standalone gnomAD release directly. It calls the current-assembly Ensembl REST VEP endpoint and uses the gnomAD frequency fields that VEP returns. That means:
 
 - gnomAD exomes overall and subpopulation fields: `gnomade` and `gnomade_*`
 - gnomAD genomes overall and subpopulation fields: `gnomadg` and `gnomadg_*`
@@ -127,7 +129,7 @@ The scoring rule is driven by one effective allele frequency chosen in this orde
 - else effective AF `> 0.01` -> `SBS1`, score `-4`
 - else -> `OP4`, score `1`
 
-This means the current v1 policy treats both of these as `OP4`:
+This means the current policy treats both of these as `OP4`:
 
 - complete absence from controls
 - low frequency less than or equal to `1%`
@@ -519,7 +521,7 @@ Current score-to-classification mapping is:
 
 ## Current Deferred Caveats
 
-The current v1 implementation intentionally does not attempt to encode the full set of disease-specific, gene-specific, and expert-panel-specific caveats that appear across published interpretation frameworks. That includes population-threshold overrides, assay-strength downgrades, transcript and splicing caveats, domain-specific exceptions, and other special-case logic that often depends on narrow curation context. The current implementation therefore follows a smaller automated core rule set and will sometimes disagree with manually curated pipelines even when the high-level rule names appear aligned.
+The current implementation intentionally does not attempt to encode the full set of disease-specific, gene-specific, and expert-panel-specific caveats that appear across published interpretation frameworks. That includes population-threshold overrides, assay-strength downgrades, transcript and splicing caveats, domain-specific exceptions, and other special-case logic that often depends on narrow curation context. The current implementation therefore follows a smaller automated core rule set and will sometimes disagree with manually curated pipelines even when the high-level rule names appear aligned.
 
 The highest-priority deferred caveats are:
 
@@ -528,7 +530,7 @@ The highest-priority deferred caveats are:
 - hotspot caution for truncating-variant-driven hotspots
 - functional evidence downgrading when underlying studies are partial, conflicting, or otherwise insufficient to fully satisfy `OS2` or `SBS2`
 - population-threshold refinement for hereditary cancer predisposition genes where gene-specific germline guidance should influence frequency cutoffs
-- broader expert-panel and disease-specific exception handling for rules whose practical use depends on curated context beyond the generic v1 logic
+- broader expert-panel and disease-specific exception handling for rules whose practical use depends on curated context beyond the generic logic
 
 ## Current Prediction Rendering
 
@@ -567,7 +569,7 @@ The final client-facing result does not embed `AnnotatedVariant` or `NormalizedV
 - `matchedData`
 - `evidenceStatement`
 
-## Known v1 Gaps
+## Known Gaps
 
 - some evidence policies remain intentionally narrow, especially transcript-specific functional lookups (exact match plus a missense protein-level fallback) and the small curated OP2 rule table
 - many disease-specific, gene-specific, and expert-panel-specific caveats remain documented limitations rather than automated logic

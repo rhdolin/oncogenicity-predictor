@@ -11,6 +11,7 @@ The live API can be explored and tested directly at https://oncogenicity-predict
 - [docs/evidence-and-scoring.md](docs/evidence-and-scoring.md): current evidence rule logic, data dependencies, and scoring semantics
 - [docs/architecture-notes.md](docs/architecture-notes.md): current system architecture, flow, and implementation notes
 - [docs/evaluation.md](docs/evaluation.md): evaluation workflow that compares the prediction output against a curated reference set.
+- [CHANGELOG.md](CHANGELOG.md): changes by version, with scoring changes listed separately. Versions follow semantic versioning keyed to scoring behaviour (major: any change that can alter a score or classification; minor: output additions and curated-data refreshes; patch: fixes and docs). The running version is reported by `GET /health` and in each FHIR Observation's `method.coding[0].version`.
 
 ## Endpoints
 
@@ -94,10 +95,10 @@ After deployment, the interactive API docs should be available at `/docs` on the
 
 This is an incremental implementation.
 
-- Current behavior: HGVS and SPDI input, NCBI-backed SPDI-to-HGVS translation, ClinGen-backed normalization, Ensembl VEP annotation, population, computational, hotspot, predictive, OM1, OP2, and ClinMAVE-backed functional evidence scoring, and single-Observation prediction output for the prediction endpoints
+- Current behavior: HGVS and SPDI input, NCBI-backed SPDI-to-HGVS translation, ClinGen-backed normalization, Ensembl VEP annotation (with CADD and SpliceAI), population, computational, hotspot, predictive (ClinVar and CIViC), OM1, OP2, and ClinMAVE-backed functional evidence scoring, and single-Observation prediction output for the prediction endpoints
 - Planned later behavior: additional evidence pipelines and further scoring refinements
 
-The current rule set is deliberately narrower than mature manual-curation frameworks. Many disease-specific, gene-specific, and expert-panel-specific caveats and special cases are still documented limitations in v1 rather than automated logic.
+The current rule set is deliberately narrower than mature manual-curation frameworks. Many disease-specific, gene-specific, and expert-panel-specific caveats and special cases are still documented limitations rather than automated logic.
 
 The current annotation payload from `GET /annotateVariant` includes:
 
@@ -120,7 +121,7 @@ The embedded normalized payload can include:
 Current annotation behavior includes:
 
 - VEP query order: `genomic_hgvs.GRCh38`, then `transcript_hgvs.mane_select_b38`
-- no additional VEP fallback after those two attempts in v1
+- no additional VEP fallback after those two query forms (each is retried on timeouts, network errors, 429, and 5xx)
 - backfilling `transcript_hgvs.mane_select_b38` from VEP when ClinGen does not provide MANE Select but VEP does
 
 The current single-variant prediction payload from `GET /predictOncogenicity` includes:

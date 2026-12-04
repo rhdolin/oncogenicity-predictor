@@ -24,9 +24,10 @@ app = FastAPI(
         "transcript (NM_) reference sequence; SPDI input is translated to HGVS "
         "through NCBI Variation Services before normalization. Evidence and prediction endpoints "
         "also support an optional tumorType input for context-dependent rules. "
-        "When VEP annotation fails, the prediction endpoints still return partial observations with "
-        "component-level data absent reasons instead of failing the whole "
-        "request.\n\n"
+        "When VEP annotation fails, the prediction endpoints still return an observation with a "
+        "top-level data absent reason instead of failing the whole request. "
+        "The algorithm version is reported by `/health` and in each Observation's "
+        "`method.coding[0].version`; see CHANGELOG.md in the repository for changes by version.\n\n"
         "Click [here](https://github.com/rhdolin/oncogenicity-predictor) to see the github repo. "
         "Contact [info@Elimu.io](mailto:info@Elimu.io) for comments on this work."
     ),
