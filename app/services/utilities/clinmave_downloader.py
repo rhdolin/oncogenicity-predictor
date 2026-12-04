@@ -61,6 +61,11 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from app.services.utilities.data_manifest import (
+    DataValidationError,
+    check_required_columns,
+    check_row_count,
+    count_csv_rows,
+    csv_reader,
     gzip_bytes,
     read_manifest,
     manifest_path_for,
@@ -86,6 +91,8 @@ SOURCE_FILENAME = "SOURCE.md"
 MANIFEST_FIELDS = ["gene", "filename", "bytes", "sha256", "snapshotDate", "status"]
 
 STATUS_OK = "ok"
+# Columns the functional lane reads (the identifier is the first column).
+REQUIRED_COLUMNS = ("Identifier", "Gene name", "Functional classification", "Dataset ID")
 STATUS_NOT_IN_CLINMAVE = "not_in_clinmave"
 
 
@@ -277,6 +284,12 @@ def download_gene_with_retries(
     else:
         return DownloadResult(gene=gene, filename=filename, bytes_written=0, status=f"error:{last_error}")
 
+    try:
+        validate_gene_export(gene, data, destination)
+    except DataValidationError as exc:
+        print(f"{gene}: {exc}; keeping the previous file", file=sys.stderr)
+        return DownloadResult(gene=gene, filename=filename, bytes_written=0, status=f"error:validation: {exc}")
+
     checksum = sha256_bytes(data)
     changed = write_bytes_if_changed(destination, gzip_bytes(data))
     keep_date = (
@@ -294,6 +307,15 @@ def download_gene_with_retries(
         snapshot_date=previous["snapshotDate"] if keep_date and previous else snapshot_date,
         changed=changed,
     )
+
+
+def validate_gene_export(gene: str, data: bytes, previous_path: Path) -> None:
+    """Sanity gate: expected columns, and no sharp drop in rows versus the previous file for this gene."""
+    rows = csv_reader(data)
+    header = next(rows, [])
+    check_required_columns(header, REQUIRED_COLUMNS, f"ClinMAVE {gene}")
+    row_count = sum(1 for row in rows if row)
+    check_row_count(row_count, count_csv_rows(previous_path), f"ClinMAVE {gene}")
 
 
 def _result_from_existing(
@@ -369,6 +391,13 @@ def main(argv: Iterable[str] | None = None) -> int:
     explicit = requested_genes(args)
     full_panel = not explicit
     genes = panel_genes(clinmave_genes, args.oncokb_file) if full_panel else explicit
+    if full_panel:
+        # Checked before downloading or removing anything, so a broken gene list cannot empty the panel.
+        try:
+            check_row_count(len(genes), len(previous_rows) or None, "ClinMAVE panel genes")
+        except DataValidationError as exc:
+            print(f"{exc}; nothing changed", file=sys.stderr)
+            return 1
 
     results: list[DownloadResult] = []
     for gene in genes:

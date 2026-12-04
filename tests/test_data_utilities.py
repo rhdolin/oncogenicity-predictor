@@ -66,6 +66,17 @@ def test_read_role_genes_keeps_only_role_gene_types(tmp_path: Path) -> None:
 # --- ClinMAVE downloader ---------------------------------------------------
 
 
+def _clinmave_export(gene: str, *classifications: str) -> bytes:
+    lines = ["Identifier,Gene name,Functional classification,Dataset ID"]
+    lines += [f"NM_1.1({gene}):c.{i}A>G,{gene},{c},d{i}" for i, c in enumerate(classifications, 1)]
+    return ("\n".join(lines) + "\n").encode()
+
+
+KRAS_V1 = _clinmave_export("KRAS", "Gain-of-function")
+KRAS_V2 = _clinmave_export("KRAS", "Gain-of-function", "Functionally normal")
+TP53_V1 = _clinmave_export("TP53", "Loss-of-function")
+
+
 class _FakeClinMave:
     def __init__(self, genes: set[str], exports: dict[str, bytes]) -> None:
         self.genes = genes
@@ -96,7 +107,7 @@ def test_clinmave_full_run_writes_gzip_manifest_and_is_noop_when_unchanged(
     out.mkdir()
     (out / "variants.OLD.csv.gz").write_bytes(b"stale")
     (out / "genes.txt").write_text("OLD\n")
-    fake = _FakeClinMave({"KRAS", "TP53", "ACE2"}, {"KRAS": b"k\n1\n", "TP53": b"t\n1\n"})
+    fake = _FakeClinMave({"KRAS", "TP53", "ACE2"}, {"KRAS": KRAS_V1, "TP53": TP53_V1})
     monkeypatch.setattr(clinmave, "ClinMaveClient", lambda timeout_seconds: fake)
     monkeypatch.setattr(clinmave, "today_iso", lambda: "2026-01-01")
 
@@ -108,7 +119,7 @@ def test_clinmave_full_run_writes_gzip_manifest_and_is_noop_when_unchanged(
         "variants.KRAS.csv.gz",
         "variants.TP53.csv.gz",
     ]
-    assert gzip.decompress((out / "variants.KRAS.csv.gz").read_bytes()) == b"k\n1\n"
+    assert gzip.decompress((out / "variants.KRAS.csv.gz").read_bytes()) == KRAS_V1
     rows = list(csv.DictReader((out / "download-manifest.csv").open()))
     assert [(r["gene"], r["snapshotDate"], r["status"]) for r in rows] == [
         ("KRAS", "2026-01-01", "ok"),
@@ -123,7 +134,7 @@ def test_clinmave_full_run_writes_gzip_manifest_and_is_noop_when_unchanged(
     assert (out / "download-manifest.csv").read_bytes() == before
 
     # Changed data gets the new snapshot date.
-    fake.exports["KRAS"] = b"k\n2\n"
+    fake.exports["KRAS"] = KRAS_V2
     assert clinmave.main(["--out-dir", str(out), "--oncokb-file", str(oncokb)]) == 0
     rows = {r["gene"]: r for r in csv.DictReader((out / "download-manifest.csv").open())}
     assert rows["KRAS"]["snapshotDate"] == "2026-02-01"
@@ -134,7 +145,7 @@ def test_clinmave_skips_genes_not_in_clinmave_without_exporting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     out = tmp_path / "clinmave"
-    fake = _FakeClinMave({"KRAS"}, {"KRAS": b"k\n"})
+    fake = _FakeClinMave({"KRAS"}, {"KRAS": KRAS_V1})
     monkeypatch.setattr(clinmave, "ClinMaveClient", lambda timeout_seconds: fake)
     assert clinmave.main(["--out-dir", str(out), "--gene", "KRAS", "--gene", "NOTAGENE"]) == 0
     assert fake.fetched == ["KRAS"]
@@ -260,3 +271,118 @@ def test_civic_snapshot_paginates_and_keeps_accepted_and_submitted() -> None:
         ("AID216", "SUBMITTED", "ONCOGENIC"),
     ]
     assert rows[1]["variant"] == "D835Y" and rows[1]["caid"] == "CA126347" and rows[1]["gene"] == "FLT3"
+
+
+# --- refresh command --------------------------------------------------------
+
+from app.services.utilities import refresh_data  # noqa: E402
+
+
+def test_refresh_reports_changed_unchanged_and_failed_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    changing = tmp_path / "changing.txt"
+    stable = tmp_path / "stable.txt"
+    stable.write_text("same")
+    manifest = tmp_path / "changing.manifest.json"
+
+    def change(argv):
+        changing.write_text("new data")
+        data_manifest.write_manifest(manifest, {"snapshotDate": "2026-12-04"})
+        return 0
+
+    def fail(argv):
+        raise RuntimeError("upstream down")
+
+    sources = [
+        refresh_data.Source(
+            "a", "Source A", change, [changing, manifest], manifest,
+            count=lambda: len(changing.read_text()) if changing.exists() else None,
+        ),
+        refresh_data.Source("b", "Source B", lambda argv: 0, [stable]),
+        refresh_data.Source("c", "Source C", fail, [tmp_path / "missing.txt"]),
+    ]
+    monkeypatch.setattr(refresh_data, "SOURCES", sources)
+    summary_path = tmp_path / "summary.md"
+
+    assert refresh_data.main(["--summary-file", str(summary_path)]) == 1
+    summary = summary_path.read_text()
+    assert "**Source A**, snapshot 2026-12-04: 2 file(s) changed" in summary
+    assert "- Source A refreshed (snapshot 2026-12-04)." in summary
+    assert "Source B" not in summary
+    assert "**Source C**: RuntimeError: upstream down" in summary
+    assert "ClinGen OM1 domain table" in summary  # reminder for sources not refreshed automatically
+    assert "- Source A: none → 8 rows" in summary
+
+
+def test_refresh_with_no_changes_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    stable = tmp_path / "stable.txt"
+    stable.write_text("same")
+    monkeypatch.setattr(refresh_data, "SOURCES", [refresh_data.Source("b", "Source B", lambda argv: 0, [stable])])
+    summary_path = tmp_path / "summary.md"
+    assert refresh_data.main(["--summary-file", str(summary_path)]) == 0
+    assert "No data changed." in summary_path.read_text()
+
+
+def test_refresh_sources_run_oncokb_first() -> None:
+    assert [source.key for source in refresh_data.SOURCES] == ["oncokb", "clinmave", "civic", "hotspotSupplement"]
+
+
+# --- sanity gate --------------------------------------------------------------
+
+
+def test_check_row_count_rejects_empty_and_sharp_drops() -> None:
+    data_manifest.check_row_count(80, 100, "x")  # exactly 20% fewer is allowed
+    data_manifest.check_row_count(5, None, "x")  # no previous snapshot
+    with pytest.raises(data_manifest.DataValidationError, match="no rows"):
+        data_manifest.check_row_count(0, None, "x")
+    with pytest.raises(data_manifest.DataValidationError, match="more than 20% fewer"):
+        data_manifest.check_row_count(79, 100, "x")
+
+
+def test_clinmave_gate_keeps_previous_file_on_format_change(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out = tmp_path / "clinmave"
+    fake = _FakeClinMave({"KRAS"}, {"KRAS": KRAS_V1})
+    monkeypatch.setattr(clinmave, "ClinMaveClient", lambda timeout_seconds: fake)
+    assert clinmave.main(["--out-dir", str(out), "--gene", "KRAS"]) == 0
+    before = (out / "variants.KRAS.csv.gz").read_bytes()
+
+    fake.exports["KRAS"] = b"Identifier,Gene,Classification\nx,KRAS,GOF\n"  # renamed columns
+    assert clinmave.main(["--out-dir", str(out), "--gene", "KRAS"]) == 1
+    assert (out / "variants.KRAS.csv.gz").read_bytes() == before
+    row = next(csv.DictReader((out / "download-manifest.csv").open()))
+    assert row["status"].startswith("error:validation") and "Functional classification" in row["status"]
+
+
+def test_clinmave_gate_refuses_shrunken_panel_before_removing_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    oncokb = _write_oncokb(
+        tmp_path / "oncokb.tsv", [(f"G{i}", str(i), "ONCOGENE") for i in range(10)]
+    )
+    out = tmp_path / "clinmave"
+    exports = {f"G{i}": _clinmave_export(f"G{i}", "Gain-of-function") for i in range(10)}
+    fake = _FakeClinMave(set(exports), exports)
+    monkeypatch.setattr(clinmave, "ClinMaveClient", lambda timeout_seconds: fake)
+    assert clinmave.main(["--out-dir", str(out), "--oncokb-file", str(oncokb)]) == 0
+
+    fake.genes = {"G0", "G1"}  # gene list endpoint suddenly returns far fewer genes
+    assert clinmave.main(["--out-dir", str(out), "--oncokb-file", str(oncokb)]) == 1
+    assert len(list(out.glob("variants.*.csv.gz"))) == 10  # nothing removed
+
+
+def test_oncokb_gate_rejects_missing_columns_and_lost_roles(tmp_path: Path) -> None:
+    previous = _write_oncokb(tmp_path / "oncokb.tsv", [(f"G{i}", str(i), "TSG") for i in range(10)])
+    good = (ONCOKB_HEADER + "".join(f"G{i}\t{i}\tTSG\n" for i in range(10))).encode()
+    oncokb_gene_list.validate_gene_list(good, previous)
+    with pytest.raises(data_manifest.DataValidationError, match="Gene Type"):
+        oncokb_gene_list.validate_gene_list(b"Hugo Symbol\tEntrez Gene ID\tRole\nG0\t0\tTSG\n", previous)
+    lost_roles = (ONCOKB_HEADER + "".join(f"G{i}\t{i}\tNEITHER\n" for i in range(10))).encode()
+    with pytest.raises(data_manifest.DataValidationError, match="role genes"):
+        oncokb_gene_list.validate_gene_list(lost_roles, previous)
+
+
+def test_hotspot_supplement_gate_rejects_empty_cohort(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    oncokb = _write_oncokb(tmp_path / "oncokb.tsv", [("FLT3", "2322", "ONCOGENE")])
+    monkeypatch.setattr(hotspots, "post_json", lambda url, body, timeout_seconds=0: [])
+    with pytest.raises(data_manifest.DataValidationError, match="no qualifying mutation records"):
+        hotspots.main(["--out", str(tmp_path / "supp.csv"), "--oncokb-file", str(oncokb)])
+    assert not (tmp_path / "supp.csv").exists()

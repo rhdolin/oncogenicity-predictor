@@ -47,6 +47,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from app.services.utilities.data_manifest import (
+    DataValidationError,
+    check_row_count,
+    count_csv_rows,
     manifest_path_for,
     read_manifest,
     sha256_bytes,
@@ -191,8 +194,15 @@ def main(argv: Iterable[str] | None = None) -> int:
     change_patients, residue_patients, records = count_patients(genes_by_entrez, post)
     for study in COHORTS:
         print(f"{study}: {records.get(study, 0)} qualifying mutation records")
+    empty_cohorts = [study for study in COHORTS if not records.get(study)]
+    if empty_cohorts:
+        raise DataValidationError(
+            f"hotspot supplement: no qualifying mutation records from {empty_cohorts}; "
+            "the cohort or the cBioPortal mutation format may have changed"
+        )
 
     rows = build_rows(change_patients, residue_patients)
+    check_row_count(len(rows), count_csv_rows(args.out), "hotspot supplement")
     data = render_csv(rows)
     changed = write_bytes_if_changed(args.out, data)
     if changed:

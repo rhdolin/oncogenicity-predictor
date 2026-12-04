@@ -45,6 +45,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from app.services.utilities.data_manifest import (
+    check_row_count,
+    count_csv_rows,
     manifest_path_for,
     sha256_bytes,
     today_iso,
@@ -189,6 +191,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = parse_args(argv)
     nodes = fetch_assertions(lambda payload: post_graphql(payload, args.timeout_seconds))
     rows = assertions_to_rows(nodes)
+    check_row_count(len(rows), count_csv_rows(args.out, delimiter="\t"), "CIViC oncogenicity assertions")
     data = render_tsv(rows)
     changed = write_bytes_if_changed(args.out, data)
     if changed:

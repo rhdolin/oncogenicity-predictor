@@ -28,6 +28,9 @@ from pathlib import Path
 from typing import Iterable
 
 from app.services.utilities.data_manifest import (
+    check_required_columns,
+    check_row_count,
+    csv_reader,
     manifest_path_for,
     sha256_bytes,
     today_iso,
@@ -47,6 +50,7 @@ GENE_TYPE_ONCOGENE = "ONCOGENE"
 GENE_TYPE_TSG = "TSG"
 GENE_TYPE_BOTH = "ONCOGENE_AND_TSG"
 ROLE_GENE_TYPES = frozenset({GENE_TYPE_ONCOGENE, GENE_TYPE_TSG, GENE_TYPE_BOTH})
+REQUIRED_COLUMNS = ("Hugo Symbol", "Entrez Gene ID", "Gene Type")
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,8 +98,7 @@ def _get(url: str, timeout_seconds: int) -> bytes:
 def download(path: Path = DEFAULT_GENE_LIST_PATH, timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS) -> bool:
     """Download the list; rewrite the file and manifest only if the content changed."""
     data = _get(ONCOKB_GENE_LIST_URL, timeout_seconds)
-    if not data.startswith(b"Hugo Symbol\t"):
-        raise ValueError("Unexpected OncoKB Cancer Gene List content (missing header)")
+    validate_gene_list(data, path)
 
     changed = write_bytes_if_changed(path, data)
     if not changed:
@@ -119,6 +122,20 @@ def download(path: Path = DEFAULT_GENE_LIST_PATH, timeout_seconds: int = DEFAULT
         },
     )
     return True
+
+
+def validate_gene_list(data: bytes, previous_path: Path) -> None:
+    """Sanity gate: expected columns, and no sharp drop in genes or role genes versus the previous file."""
+    rows = list(csv_reader(data, delimiter="\t"))
+    header = rows[0] if rows else []
+    check_required_columns(header, REQUIRED_COLUMNS, "OncoKB Cancer Gene List")
+    type_index = header.index("Gene Type")
+    body = [row for row in rows[1:] if row and row[0].strip()]
+    role_count = sum(1 for row in body if len(row) > type_index and row[type_index].strip().upper() in ROLE_GENE_TYPES)
+    previous = read_gene_list(previous_path) if previous_path.exists() else []
+    check_row_count(len(body), len(previous) or None, "OncoKB Cancer Gene List genes")
+    previous_roles = sum(1 for gene in previous if gene.gene_type in ROLE_GENE_TYPES)
+    check_row_count(role_count, previous_roles or None, "OncoKB Cancer Gene List role genes")
 
 
 def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:

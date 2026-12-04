@@ -1,0 +1,68 @@
+# Monthly curated-data refresh (docs/v2-design.md section 4).
+#
+# Runs the single refresh command. If any data changed, opens a pull request
+# with the data diffs and a draft changelog entry for review. If nothing
+# changed, nothing happens. A failing source fails the job (GitHub notifies the
+# repository owner) after any pull request for the sources that did refresh.
+#
+# Requires: Settings > Actions > General > Workflow permissions >
+# "Allow GitHub Actions to create and approve pull requests".
+# Scheduled runs only happen on the default branch.
+
+name: Monthly data refresh
+
+on:
+  schedule:
+    - cron: "0 6 1 * *"  # 06:00 UTC on the 1st of each month
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Refresh curated data
+        id: refresh
+        continue-on-error: true
+        run: python -m app.services.utilities.refresh_data --summary-file "$RUNNER_TEMP/refresh-summary.md"
+
+      - name: Run tests
+        run: python -m pytest -q
+
+      - name: Open pull request if data changed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -z "$(git status --porcelain -- data)" ]; then
+            echo "No data changed."
+            exit 0
+          fi
+          branch="data-refresh/$(date -u +%Y-%m-%d)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add -A data
+          git commit -m "Curated data refresh $(date -u +%Y-%m-%d)"
+          git push origin "$branch"
+          gh pr create --base "${{ github.event.repository.default_branch }}" --head "$branch" \
+            --title "Curated data refresh $(date -u +%Y-%m-%d)" \
+            --body-file "$RUNNER_TEMP/refresh-summary.md"
+
+      - name: Fail if a source failed
+        if: steps.refresh.outcome == 'failure'
+        run: |
+          echo "One or more sources failed; see the refresh step log."
+          exit 1
