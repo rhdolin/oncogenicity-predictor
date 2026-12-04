@@ -281,7 +281,7 @@ Candidate changes:
     - about 1 new overcall (MAGI2, listed as TSG); the other overcall-side genes are oncogenes or insufficient evidence
     - nearly all of this is in OncoV1Manual, which tends to overcall, so the true gain is probably smaller
   - **Decided (2026-12-03): OncoKB roles replace the existing dictionary roles**, giving a single defensible source of truth.
-    - The `Oncogene` / `TSG` columns of `data/_Dict_Gene.csv` are no longer used for roles (implemented 2026-12-04; the file is no longer read by the code). Genes not in the OncoKB list, or listed as `NEITHER`, `INSUFFICIENT_EVIDENCE`, or blank, have no role.
+    - The `Oncogene` / `TSG` columns of `data/_Dict_Gene.csv` are no longer used for roles (implemented 2026-12-04; the file was removed from the repository and remains available at the `v1.0.0` tag). Genes not in the OncoKB list, or listed as `NEITHER`, `INSUFFICIENT_EVIDENCE`, or blank, have no role.
     - This affects every rule that uses gene roles (OVS1, OM2, functional lane), not just the gaps. Its full effect appears in the v2 evaluation.
     - GATA3 is `ONCOGENE_AND_TSG` in OncoKB, consistent with its existing tumor-type mapping, which stays for the rules where direction matters.
   - Alternatives reviewed before permission was granted: CancerMine, IntOGen, UniProt keywords, NCG7 (site down). None offered a simple curated one-role-per-gene list.
@@ -637,7 +637,7 @@ Do the non-scoring changes (step 3) before the scoring changes (step 4), especia
 - **ClinVar OS1/OM4 match on the record's title protein change**, and OM4 requires a missense candidate (pre-existing bug found in evaluation).
 - **CADD is taken from the VEP CADD plugin only** (`CADD=1`), never from dbNSFP's same-named fields (pre-existing bug found in evaluation).
 - **Evaluation tooling:** `runEvaluation.py` options and metadata, and `evaluation/compareVersions.py` for attributed v1/v2 comparison.
-- **`data/_Dict_Gene.csv` is no longer read by the code** (roles come from OncoKB). It is kept in the repository for now.
+- **`data/_Dict_Gene.csv` removed** (decided by Bob, 2026-12-04): no longer read by the code since roles come from OncoKB; available at the `v1.0.0` tag.
 
 ## 8. Evaluation Plan
 
