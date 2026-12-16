@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from app.main import app
 from app.main import RedactSvQueryStringFilter
 from app.services import sv_oncogenicity as sv
-from app.services.sv_oncogenicity import GeneHit, GenomicsServerError, TranscriptStructure, VcfRowError, parse_vcf_row
+from app.services.sv_oncogenicity import GeneHit, GenomicsServerError, TranscriptStructure, parse_vcf_row
 
 
 client = TestClient(app)
@@ -353,7 +353,6 @@ INVALID_ROWS = {
     "cnv without cn": ("chr5 1500 . T <CNV> . PASS SVTYPE=CNV;END=3100", "CN is required for SVTYPE CNV"),
     "end before pos": ("chr5 1500 . T <DEL> . PASS SVTYPE=DEL;END=1000", "END 1000 is before POS 1500"),
     "non-numeric cn": ("chr5 1500 . T <DEL> . PASS SVTYPE=DEL;END=3100;CN=high", "CN 'high' is not a number"),
-    "svtype disagrees": ("chr5 1500 . T <DUP> . PASS SVTYPE=DEL;END=3100", "SVTYPE DEL disagrees with ALT <DUP>"),
     "chrM": ("chrM 1500 . T <DEL> . PASS SVTYPE=DEL;END=3100", "chrM (M or MT) is not supported"),
     "MT": ("MT 1500 . T <DEL> . PASS SVTYPE=DEL;END=3100", "chrM (M or MT) is not supported"),
     "bad cipos": ("chr5 1500 . T <DEL> . PASS SVTYPE=DEL;END=3100;CIPOS=10,20", "must have a <= 0 <= b"),
@@ -404,8 +403,15 @@ def test_missing_optional_values_are_valid() -> None:
     assert (sv.start, sv.end, sv.copy_number, sv.cipos) == (1500, 3100, None, None)
     sv = parse_vcf_row("chr5 1500 . T TACGTAC . . SVTYPE=INS")
     assert (sv.start, sv.end, sv.insertion_length) == (1500, 1500, 6)
-    with pytest.raises(VcfRowError):
-        parse_vcf_row("chr5 1500 . T <DEL>,<DUP> . . SVTYPE=DEL;END=3100")
+
+
+def test_alt_is_ignored_except_for_literal_insertion_length() -> None:
+    sv = parse_vcf_row("chr5 1500 . T <DEL> . PASS SVTYPE=CNV;END=3100;CN=1")
+    assert (sv.sv_type, sv.copy_number) == ("CNV", 1)
+    sv = parse_vcf_row("chr5 1500 . T <DEL>,<DUP> . . SVTYPE=DUP;END=3100")
+    assert sv.sv_type == "DUP"
+    sv = parse_vcf_row("chr5 1500 . T <INS> . . SVTYPE=INS")
+    assert sv.insertion_length is None
 
 
 # --- reference data -----------------------------------------------------------------------------

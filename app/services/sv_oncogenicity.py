@@ -9,7 +9,8 @@ published pieces, and not validated. Sections, in order of use:
    spaces. FORMAT and sample columns are refused so no sample data reaches the
    service. The rules never use the ``ID`` column. VCF coordinates (1-based; for a symbolic SV, ``POS`` is the base
    before the event) become 0-based, half-open: start = ``POS``, end = ``END``;
-   for an insertion, start = end = ``POS``.
+   for an insertion, start = end = ``POS``. The SV type comes from ``INFO/SVTYPE``;
+   ``ALT`` is read only for the length of a literal insertion without ``SVLEN``.
 2. Curated data: the CGI catalog (which genes CGI lists as amplified in which
    tumor types; ``cancer_acronym`` can hold several codes separated by commas),
    ``data/cgi_tumor_types.csv`` (CGI codes per ``TumorType``; the pan-cancer code
@@ -109,7 +110,6 @@ SUPPORTED_CHROMOSOMES = tuple(str(number) for number in range(1, 23)) + ("X", "Y
 MITOCHONDRIAL_CHROMOSOMES = ("M", "MT")
 REF_PATTERN = re.compile(r"^[ACGTN]+$", re.IGNORECASE)
 LITERAL_ALT_PATTERN = re.compile(r"^[ACGTN]+$", re.IGNORECASE)
-SYMBOLIC_ALT_PATTERN = re.compile(r"^<([^>]+)>$")
 INTEGER_PATTERN = re.compile(r"^[+-]?\d+$")
 
 
@@ -152,7 +152,7 @@ def parse_vcf_row(row: str) -> StructuralVariant:
         raise VcfRowError(f"REF '{ref}' must be A, C, G, T or N bases")
 
     info = _parse_info(info_value)
-    sv_type = _resolve_sv_type(alt, info.get("SVTYPE"))
+    sv_type = _resolve_sv_type(info.get("SVTYPE"))
 
     end: int | None = None
     if "END" in info:
@@ -214,33 +214,16 @@ def _parse_info(value: str) -> dict[str, str | None]:
     return info
 
 
-def _resolve_sv_type(alt: str, svtype_value: str | None) -> str:
-    if "[" in alt or "]" in alt or (len(alt) > 1 and (alt.startswith(".") or alt.endswith("."))):
-        raise VcfRowError("breakend (BND) rows are not supported")
-    if "," in alt:
-        raise VcfRowError(f"ALT '{alt}' has more than one allele; one ALT allele is required")
-
-    alt_type: str | None = None
-    symbolic = SYMBOLIC_ALT_PATTERN.match(alt)
-    if symbolic:
-        alt_type = symbolic.group(1).split(":")[0].upper()
-        if alt_type == "BND":
-            raise VcfRowError("breakend (BND) rows are not supported")
-        if alt_type not in SUPPORTED_SV_TYPES:
-            raise VcfRowError(f"ALT '{alt}' is not a supported SV type (DEL, DUP, INS, INV, CNV)")
-    elif not LITERAL_ALT_PATTERN.match(alt):
-        raise VcfRowError(f"ALT '{alt}' is neither a symbolic SV allele nor a base sequence")
-
-    svtype = svtype_value.upper() if svtype_value else None
-    if svtype is None:
+def _resolve_sv_type(svtype_value: str | None) -> str:
+    """The SV type, from INFO/SVTYPE only; ALT is not used for it."""
+    if not svtype_value:
         # SVTYPE is what marks a row as a structural variant, so it is always required.
         raise VcfRowError("SVTYPE is required in INFO")
+    svtype = svtype_value.upper()
     if svtype == "BND":
         raise VcfRowError("breakend (BND) rows are not supported")
     if svtype not in SUPPORTED_SV_TYPES:
         raise VcfRowError(f"SVTYPE '{svtype_value}' is not supported (DEL, DUP, INS, INV, CNV)")
-    if alt_type is not None and svtype != alt_type:
-        raise VcfRowError(f"SVTYPE {svtype} disagrees with ALT {alt}")
     return svtype
 
 
@@ -280,7 +263,8 @@ def _parse_confidence_interval(info: dict[str, str | None], key: str) -> tuple[i
 
 
 def _literal_insertion_length(ref: str, alt: str) -> int | None:
-    if SYMBOLIC_ALT_PATTERN.match(alt):
+    """For an insertion without SVLEN: a literal ALT is the REF base followed by the inserted bases."""
+    if not LITERAL_ALT_PATTERN.match(alt):
         return None
     inserted = len(alt) - len(ref)
     return inserted if inserted > 0 else None
