@@ -4,7 +4,7 @@
 
 This document is the working specification for the oncogenicity evidence pipelines, the current overall score aggregation layer, the current prediction rendering, and the structural-variant rules.
 
-It describes algorithm version 2 (`ALGORITHM_VERSION` in `app/version.py`; changes listed in [CHANGELOG.md](../CHANGELOG.md)). The version 1 rules are in this file at the `v1.0.0` tag.
+It describes algorithm version 3 (`ALGORITHM_VERSION` in `app/version.py`; changes listed in [CHANGELOG.md](../CHANGELOG.md)). Earlier rules are in this file at their tags: version 1 at `v1.0.0`, version 2 at `v2.1.2`.
 
 - The architecture document describes where evidence and scoring fit in the system.
 - This document defines the rule logic, data dependencies, and response semantics for each evidence pipeline.

@@ -10,7 +10,7 @@ Versions follow semantic versioning keyed to scoring behaviour:
 
 The running version is reported by `GET /health` and in each FHIR Observation's `method.coding[0].version`.
 
-## [3.0.0-dev] - unreleased
+## [3.0.0] - 2026-12-16
 
 ### Changed
 
