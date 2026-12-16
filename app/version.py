@@ -14,5 +14,5 @@ it is removed when the version is released and tagged.
 
 ALGORITHM_NAME = "OncogenicityPredictor"
 ALGORITHM_CODE = "oncogenicity-predictor"
-ALGORITHM_VERSION = "2.1.2"
+ALGORITHM_VERSION = "3.0.0-dev"
 REPOSITORY_URL = "https://github.com/rhdolin/oncogenicity-predictor"

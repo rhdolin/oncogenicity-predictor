@@ -10,6 +10,13 @@ Versions follow semantic versioning keyed to scoring behaviour:
 
 The running version is reported by `GET /health` and in each FHIR Observation's `method.coding[0].version`.
 
+## [3.0.0-dev] - unreleased
+
+### Changed
+
+- **Unreliable coding coordinates are no longer used by `/predictSVOncogenicity`.** Some transcripts on the genomics server have a wrong coding start (BCL9 NM_004326.4 on GRCh37 had 4,427,249, outside the gene, instead of 147,083,635), which could make a rule answer wrongly: a gain covering all of BCL9 was said not to cover its coding sequence. A transcript is now used only when its coding start and end each fall inside one of its exons; otherwise the rules that need it give not enough information, and the gene is VUS. About 90 cancer genes per build were affected at the time, including PTEN, NF1, SMARCB1 and SDHB on GRCh38. Major version because a classification can change (from possibly oncogenic to VUS, or a wrong "not met" to not enough information).
+- The statement for a gene without usable coordinates is now "No reliable transcript coordinates for <gene>." (was "No transcript coordinates for <gene>.").
+
 ## [2.1.2] - 2026-12-16
 
 No score, evidence code, or classification changes.

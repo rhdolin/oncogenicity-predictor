@@ -494,3 +494,46 @@ def test_gain_without_copy_number_fetches_no_oncogene_transcript(network) -> Non
     assert _rule(obs, AMPLIFICATION_RULE) == "unknown"
     assert "copy number is unknown" in _component(obs, AMPLIFICATION_RULE)["dataAbsentReason"]["text"]
     assert "NM_004448" not in network["structure_calls"]
+
+
+# --- Unreliable coding coordinates from the genomics server (3.0.0) -------------------------------------------
+
+
+def _bcl9_record(cds_start: int) -> dict:
+    # BCL9 NM_004326.4 on GRCh37: the server's coding start was 4427249, outside the transcript
+    return {
+        "transcript": "NM_004326.4",
+        "build37Strand": "+",
+        "build37CDSStart": cds_start,
+        "build37CDSEnd": 147096760,
+        "exons": [
+            {"exonNumber": 1, "build37Coordinates": "NC_000001.10:147013270-147013600"},
+            {"exonNumber": 2, "build37Coordinates": "NC_000001.10:147083376-147098017"},
+        ],
+    }
+
+
+def test_coding_start_outside_exons_is_not_used(monkeypatch) -> None:
+    monkeypatch.setattr(sv, "_get_json", lambda path, params: [_bcl9_record(4427249)])
+    assert sv.get_transcript_structure("NM_004326.4", "GRCh37") is None
+
+
+def test_coding_start_inside_an_exon_is_used(monkeypatch) -> None:
+    monkeypatch.setattr(sv, "_get_json", lambda path, params: [_bcl9_record(147083634)])
+    tx = sv.get_transcript_structure("NM_004326.4", "GRCh37")
+    assert tx is not None and (tx.cds_start, tx.cds_end) == (147083634, 147096760)
+
+
+def test_coding_start_in_an_intron_is_not_used(monkeypatch) -> None:
+    monkeypatch.setattr(sv, "_get_json", lambda path, params: [_bcl9_record(147050000)])
+    assert sv.get_transcript_structure("NM_004326.4", "GRCh37") is None
+
+
+def test_gene_without_reliable_coordinates_is_vus_not_enough_information(network, monkeypatch) -> None:
+    chrom, hit, _ = GENES["ERBB2"]
+    monkeypatch.setitem(GENES, "ERBB2", (chrom, hit, None))
+    row = "chr17 9000 . G <CNV> . PASS SVTYPE=CNV;END=13000;CN=8"
+    obs = _by_gene(_observations(_get(row, "Colorectal Cancer")))["ERBB2"]
+    code, text = _classification(obs)
+    assert code == "vus" and "not enough information" in text
+    assert "No reliable transcript coordinates for ERBB2." in _component(obs, AMPLIFICATION_RULE)["dataAbsentReason"]["text"]

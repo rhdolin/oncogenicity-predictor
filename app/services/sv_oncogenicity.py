@@ -487,6 +487,9 @@ def get_transcript_structure(transcript: str, build: GenomeBuild) -> TranscriptS
         exons.append(_parse_range(coordinates))
     if cds_start is None or cds_end is None or strand not in {"+", "-"} or not exons:
         return None
+    if not _cds_within_exons(int(cds_start), int(cds_end), exons):
+        logger.warning("Coding start/end of %s fall outside its %s exons; coordinates not used", accession, build)
+        return None
     return TranscriptStructure(
         transcript=record.get("transcript") or transcript,
         strand=strand,
@@ -494,6 +497,18 @@ def get_transcript_structure(transcript: str, build: GenomeBuild) -> TranscriptS
         cds_end=int(cds_end),
         exons=tuple(exons),
     )
+
+
+def _cds_within_exons(cds_start: int, cds_end: int, exons: list[tuple[int, int]]) -> bool:
+    """Whether the coding start and end each fall inside an exon (all 0-based, half-open).
+
+    Some coding starts on the genomics server are wrong (e.g. BCL9 on GRCh37); this keeps them from being used.
+    """
+    if cds_start >= cds_end:
+        return False
+    start_ok = any(start <= cds_start < end for start, end in exons)
+    end_ok = any(start < cds_end <= end for start, end in exons)
+    return start_ok and end_ok
 
 
 # --- Ensembl VEP region endpoint ---------------------------------------------------------------------
@@ -681,7 +696,7 @@ def classify(
     tests_amplification = is_oncogene and change == "DUP"
     tx = gene.transcript
     if tx is None and _needs_transcript(sv, change, gene.contained, tests_lof, tests_amplification):
-        statement = f"No transcript coordinates for {gene.symbol}."
+        statement = f"No reliable transcript coordinates for {gene.symbol}."
         outcomes = [
             RuleOutcome(rule, OUTCOME_NOT_ENOUGH_INFORMATION, statement)
             for rule, tested in ((RULE_LOF, tests_lof), (RULE_AMPLIFICATION, tests_amplification))
