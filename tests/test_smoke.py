@@ -179,6 +179,14 @@ def _component_codes(body: dict) -> list[str]:
     return [component["code"]["coding"][0]["code"] for component in body["component"]]
 
 
+def _single_observation(response) -> dict:
+    """GET /predictOncogenicity returns a Bundle holding one Observation."""
+    body = response.json()
+    assert body["resourceType"] == "Bundle"
+    assert body["total"] == 1
+    return body["entry"][0]["resource"]
+
+
 def _write_op2_rules_csv(tmp_path, contents: str):
     path = tmp_path / "op2_rules.csv"
     path.write_text(contents, encoding="utf-8")
@@ -249,14 +257,14 @@ def test_health_and_openapi_report_algorithm_version() -> None:
     assert client.get("/openapi.json").json()["info"]["version"] == ALGORITHM_VERSION
 
 
-def test_predict_single_returns_observation() -> None:
+def test_predict_single_returns_bundle_with_one_observation() -> None:
     response = client.get(
         "/predictOncogenicity",
         params={"variant": "NM_004119.3:c.2073T>G"},
     )
 
     assert response.status_code == 200
-    body = response.json()
+    body = _single_observation(response)
     assert body["resourceType"] == "Observation"
     assert body["status"] == "final"
     assert body["issued"].endswith("Z")
@@ -315,14 +323,14 @@ TUMOR_TYPE_EXTENSION = {
 
 
 def test_predict_single_echoes_tumor_type_extension_only_when_supplied() -> None:
-    with_tumor = client.get(
+    with_tumor = _single_observation(client.get(
         "/predictOncogenicity",
         params={"variant": "NM_004119.3:c.2073T>G", "tumorType": "Breast Cancer"},
-    ).json()
-    without_tumor = client.get(
+    ))
+    without_tumor = _single_observation(client.get(
         "/predictOncogenicity",
         params={"variant": "NM_004119.3:c.2073T>G"},
-    ).json()
+    ))
 
     assert with_tumor["extension"][1] == TUMOR_TYPE_EXTENSION
     assert len(with_tumor["extension"]) == 2
@@ -1734,7 +1742,7 @@ def test_predict_single_keeps_submitted_spdi_in_fhir_extension(
     )
 
     assert response.status_code == 200
-    assert response.json()["extension"] == [
+    assert _single_observation(response)["extension"] == [
         {
             "url": "https://oncogenicity-predictor.example/fhir/StructureDefinition/submitted-variant",
             "valueString": "NM_004119.3:2138:T:G",
@@ -2639,7 +2647,7 @@ def test_predict_single_returns_hotspot_component_when_hotspot_matches() -> None
         monkeypatch_context.undo()
 
     assert response.status_code == 200
-    body = response.json()
+    body = _single_observation(response)
     assert body["valueInteger"] == 6
     assert body["interpretation"][0]["coding"][0]["code"] == "Likely Oncogenic"
 
@@ -2796,7 +2804,7 @@ def test_os1_suppresses_os3_in_summary_and_fhir(monkeypatch: pytest.MonkeyPatch)
     )
 
     assert predict_response.status_code == 200
-    predict_body = predict_response.json()
+    predict_body = _single_observation(predict_response)
     assert predict_body["valueInteger"] == 6
     assert _component_codes(predict_body) == [
         "population-evidence",
@@ -3256,7 +3264,7 @@ def test_predict_single_returns_failed_annotation_payload_when_vep_fails() -> No
         monkeypatch_context.undo()
 
     assert response.status_code == 200
-    body = response.json()
+    body = _single_observation(response)
     assert "valueInteger" not in body
     assert body["interpretation"] == []
     assert body["dataAbsentReason"] == {
@@ -3407,7 +3415,7 @@ def test_predict_single_returns_op4_when_population_data_is_missing() -> None:
         monkeypatch_context.undo()
 
     assert response.status_code == 200
-    body = response.json()
+    body = _single_observation(response)
     assert body["valueInteger"] == 2
     population = _component_by_code(body, "population-evidence")
     assert population["valueInteger"] == 1
@@ -3446,7 +3454,7 @@ def test_predict_single_returns_sbp1_for_low_cadd_and_benign_fathmm_xf() -> None
         monkeypatch_context.undo()
 
     assert response.status_code == 200
-    body = response.json()
+    body = _single_observation(response)
     assert body["valueInteger"] == 0
     computational = _component_by_code(body, "computational-evidence")
     assert computational["valueInteger"] == -1
@@ -3483,7 +3491,7 @@ def test_predict_single_applies_op1_for_high_cadd_outside_missense() -> None:
         monkeypatch_context.undo()
 
     assert response.status_code == 200
-    body = response.json()
+    body = _single_observation(response)
     assert body["valueInteger"] == 2
     computational = _component_by_code(body, "computational-evidence")
     assert computational["valueInteger"] == 1
@@ -3524,7 +3532,7 @@ def test_predict_single_returns_no_computational_code_for_low_cadd_non_missense(
         monkeypatch_context.undo()
 
     assert response.status_code == 200
-    body = response.json()
+    body = _single_observation(response)
     assert body["valueInteger"] == 3
     assert _component_codes(body) == ["population-evidence", "predictive-evidence"]
     predictive = _component_by_code(body, "predictive-evidence")
@@ -3563,7 +3571,7 @@ def test_predict_single_returns_sbvs1_for_high_population_frequency() -> None:
         monkeypatch_context.undo()
 
     assert response.status_code == 200
-    body = response.json()
+    body = _single_observation(response)
     assert body["valueInteger"] == -7
     population = _component_by_code(body, "population-evidence")
     assert population["valueInteger"] == -8

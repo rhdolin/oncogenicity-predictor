@@ -1,0 +1,5 @@
+tumorType,cgiCodes
+Non-Small Cell Lung Cancer,L;NSCLC;LUAD;LUSC
+Breast Cancer,BRCA;BRCAL;BRCALU
+Colorectal Cancer,COREAD;COC;COCA;REC
+Hepatocellular Carcinoma,HC

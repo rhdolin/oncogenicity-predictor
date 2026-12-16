@@ -231,11 +231,8 @@ def flatten_prediction_row(
     reference_fields = build_reference_fields(reference_row)
     predicted_classification = ""
     if observation.interpretation:
-        predicted_classification = (
-            observation.interpretation[0].coding[0].code
-            or observation.interpretation[0].text
-            or ""
-        )
+        concept = observation.interpretation[0]
+        predicted_classification = (concept.coding[0].code if concept.coding else None) or concept.text or ""
 
     predicted_score: int | str = ""
     if observation.valueInteger is not None:

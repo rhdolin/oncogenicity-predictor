@@ -10,6 +10,21 @@ Versions follow semantic versioning keyed to scoring behaviour:
 
 The running version is reported by `GET /health` and in each FHIR Observation's `method.coding[0].version`.
 
+## [2.1.0] - 2026-12-16
+
+No existing score, evidence code, or classification changes.
+
+### API / output changes
+
+- **New endpoint, `GET` and `POST /predictSVOncogenicity`:** classifies a structural variant's effect on each gene it touches as Possibly oncogenic or VUS, with the reason. Input is a genome build (`GRCh37` or `GRCh38`), an optional tumor type, and VCF rows pasted unchanged (the 8 fixed columns only, with `INFO/SVTYPE` required). Returns a FHIR Bundle with one Observation per SV and gene, carrying the gene (`gene-studied`) and build (`reference-sequence-assembly`) as in the Genomics Reporting IG, one component per rule tested, and the submitted row. The rules are this project's own, built from published pieces, and not validated; see `docs/evidence-and-scoring.md`.
+- **`GET /predictOncogenicity` now returns a FHIR Bundle** holding its one Observation, instead of the bare Observation. The Observation itself is unchanged. Callers of this GET must read `entry[0].resource`.
+- New tumor types `Colorectal Cancer` and `Hepatocellular Carcinoma`. The simple-variant rules have no mapping for them, so their scores don't change.
+- FHIR Observation components can now carry `valueCodeableConcept` and `valueBoolean` (used by the SV endpoint). A component with no interpretation now omits `interpretation`, and a CodeableConcept with no coding omits `coding`, instead of emitting empty lists.
+
+### Data
+
+- CGI catalog of cancer genes (`data/cgi_cancer_genes_upon_mutations_or_CNAs.tsv`, `data/cgi_cancer_acronyms.tsv`; CC BY-NC 4.0) and the CGI codes for each tumor type (`data/cgi_tumor_types.csv`), used by the SV amplification rule.
+
 ## [2.0.0] - 2026-12-04
 
 ### Scoring changes

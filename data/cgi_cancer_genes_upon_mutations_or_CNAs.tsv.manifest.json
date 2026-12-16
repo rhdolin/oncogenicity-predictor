@@ -1,0 +1,16 @@
+{
+  "source": "Cancer Genome Interpreter (CGI) catalog of cancer genes",
+  "sourceUrl": "https://www.cancergenomeinterpreter.org/2021/data/genes/catalog_of_cancer_genes_latest.zip",
+  "sourceFile": "cancer_genes_upon_mutations_or_CNAs.tsv",
+  "snapshotDate": "2026-12-14",
+  "sourceVersionDate": "2017-05-10",
+  "sha256": "3c801c67ad86cb9d544d366ec5b8d7c27708065b6979a8ccb787b505df7af5fb",
+  "rows": 3940,
+  "license": "CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/); non-commercial use only, attribution to the Cancer Genome Interpreter (Tamborero et al., Genome Med 2018;10:25)",
+  "notes": "Stored unmodified, from the legacy CGI site's catalog download (Genes page, 2021 site). Used for the SV oncogenicity amplification rule.",
+  "alterationCounts": {
+    "mutation": 3229,
+    "amplification": 427,
+    "deletion": 284
+  }
+}

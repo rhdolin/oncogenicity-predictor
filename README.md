@@ -2,7 +2,7 @@
 
 This project predicts the oncogenicity of genomic variants and reports the result using the ClinGen/CGC/VICC oncogenicity framework described at https://pmc.ncbi.nlm.nih.gov/articles/PMC9081216/.
 
-This repository contains a minimal FastAPI service that accepts HGVS or SPDI variants, normalizes and annotates them, evaluates the currently implemented evidence pipelines, and returns an initial FHIR Observation-style oncogenicity prediction.
+This repository contains a minimal FastAPI service that accepts HGVS or SPDI variants, normalizes and annotates them, evaluates the currently implemented evidence pipelines, and returns an initial FHIR Observation-style oncogenicity prediction. A separate endpoint classifies structural variants (see [Structural Variants](#structural-variants)).
 
 The live API can be explored and tested directly at https://oncogenicity-predictor.onrender.com/docs.
 
@@ -22,14 +22,39 @@ The live API can be explored and tested directly at https://oncogenicity-predict
 - `GET /predictOncogenicity?variant=NM_004119.3%3Ac.2073T%3EG[&tumorType=Breast%20Cancer]`
 - `GET /predictOncogenicity?variant=NC_000013.11%3A28027221%3AA%3AC` (SPDI input)
 - `POST /predictOncogenicity`
+- `GET /predictSVOncogenicity?build=GRCh38&vcf=chr5%20112750000%20.%20T%20%3CDEL%3E%20.%20PASS%20SVTYPE%3DDEL%3BEND%3D112800000%3BCN%3D0[&tumorType=Colorectal%20Cancer]`
+- `POST /predictSVOncogenicity`
 - `GET /docs`
 
 The current `GET /annotateVariant` endpoint accepts a single variant in HGVS or SPDI format, normalizes it through ClinGen, annotates it through Ensembl VEP, and returns the internal `AnnotatedVariant` JSON shape.
 The current `GET /summarizeEvidence` endpoint accepts a single variant in HGVS or SPDI format and returns the raw evidence summary JSON before FHIR Observation mapping. It also accepts an optional `tumorType` query parameter used by context-dependent evidence rules; the summary echoes it as `tumorType`, along with the `algorithmVersion` that produced the result. If no evidence lanes are evaluable, the summary returns a top-level `dataAbsentReason` plus a `predictionStatement`, and omits final score/classification.
-The current `GET /predictOncogenicity` endpoint accepts a single variant in HGVS or SPDI format, normalizes it through ClinGen, annotates it through Ensembl VEP, evaluates the currently implemented evidence pipelines, and returns a single FHIR Observation-style prediction object with final classification when available plus only score-contributing evidence components. If no evidence lanes are evaluable, the FHIR Observation instead uses a top-level `dataAbsentReason`. It also accepts an optional `tumorType` query parameter used by context-dependent evidence rules.
+The current `GET /predictOncogenicity` endpoint accepts a single variant in HGVS or SPDI format, normalizes it through ClinGen, annotates it through Ensembl VEP, evaluates the currently implemented evidence pipelines, and returns a FHIR `Bundle` holding one Observation-style prediction object (`entry[0].resource`) with final classification when available plus only score-contributing evidence components. If no evidence lanes are evaluable, the FHIR Observation instead uses a top-level `dataAbsentReason`. It also accepts an optional `tumorType` query parameter used by context-dependent evidence rules.
 The current `POST /predictOncogenicity` endpoint accepts a list of variants in HGVS or SPDI format, which may be mixed within one request, and returns a FHIR `Bundle` containing one `Observation` resource per input variant. It also accepts an optional top-level `tumorType` field applied to every variant in the batch.
 If VEP annotation fails for a variant, the prediction endpoints still return an in-band observation rather than failing the whole request, but the clinician-facing FHIR component list remains compact and may therefore be empty, with a top-level `dataAbsentReason` describing the unavailable overall prediction. The full audit surface lives in `GET /summarizeEvidence`, whose `annotationError` field records why each VEP query form failed. VEP calls are retried on timeouts, network errors, 429, and 5xx (honoring `Retry-After`); see `docs/architecture-notes.md` for the `VEP_*` settings.
 Normalization failures are different: if a variant is rejected, cannot be translated from SPDI, or cannot be normalized by ClinGen, the endpoint returns HTTP 400 with an error message, and for `POST /predictOncogenicity` that fails the whole batch.
+
+## Structural Variants
+
+`GET /predictSVOncogenicity` (one SV) and `POST /predictSVOncogenicity` (several SVs) classify a structural variant's effect on each gene it touches as **Possibly oncogenic** or **VUS**, with the reason. These labels and rules are this project's own, built from published pieces (Horak 2022 OVS1, Abou Tayoun 2018 PVS1, Riggs 2020, CGI, PCGR thresholds), and are not validated. The rules are in [docs/evidence-and-scoring.md](docs/evidence-and-scoring.md#structural-variant-rules).
+
+- **GET parameters:** `build` (`GRCh37` or `GRCh38`), `vcf` (one VCF row), optional `tumorType` (needed for the amplification rule).
+- **POST body:** `{"build": "GRCh38", "tumorType": "Colorectal Cancer", "vcf": ["<row>", ...]}`.
+- **VCF rows** are pasted unchanged: exactly these 8 columns, in this order, separated by tabs or spaces:
+  1. `CHROM`: 1-22, X or Y, with or without `chr`
+  2. `POS`
+  3. `ID` (not used by the rules; echoed back with the row)
+  4. `REF`
+  5. `ALT`: `<DEL>`, `<DUP>`, `<DUP:TANDEM>`, `<INS>`, `<INV>`, `<CNV>`, or, for an insertion, the `REF` base followed by the inserted bases
+  6. `QUAL` (not used)
+  7. `FILTER` (not used)
+  8. `INFO`: `SVTYPE` (required); `END` (required for DEL, DUP, INV, CNV); `CN` (required for CNV); optional `SVLEN` (insertion length), `CIPOS`, `CIEND` (breakpoint confidence intervals); other INFO fields are ignored
+
+  The SV type comes from `INFO/SVTYPE`, which every row must have (it is what marks a row as a structural variant); a symbolic `ALT`, if given, must agree with it. Copy number comes from `INFO/CN`, the inserted length from `INFO/SVLEN` (or a literal `ALT`), and breakpoint confidence intervals from `INFO/CIPOS` and `INFO/CIEND`. FORMAT and sample columns, breakend (BND) rows and chrM are refused. The rules don't use the `ID` column; it is echoed back with the row, so a POST caller can match each Observation to its row, but never logged: the server's access log drops the query string of this GET.
+- **Validation:** the whole request is checked before any work. Anything invalid returns HTTP 400 naming the problem; in a POST, one invalid row fails the whole request and the message lists every invalid row.
+- **Output:** a FHIR `Bundle` with one Observation per SV and gene: the classification (`possibly-oncogenic` or `vus`) with the reason as text, the gene (`gene-studied` component, LOINC 48018-6, coded with its HGNC ID), the genome build (`reference-sequence-assembly` component, LOINC 62374-4, coded LA14029-5 GRCh37 or LA26806-2 GRCh38), one component per rule tested (code `tsg-loss-of-function` or `oncogene-amplification` in the temporary code system; `valueBoolean` true when the rule was met, false when not; `interpretation.text` says why; when there wasn't enough information to tell, `dataAbsentReason` instead of a value), the row as submitted (`submitted-variant` extension, as for simple variants), the tumor type, and `method` with the algorithm version.
+- **Services used:** the genomics server (`https://fhir-gen-ops.herokuapp.com`, set with `GENOMICS_SERVER_URL`) for genes and transcript coordinates, and Ensembl VEP's region endpoint. If the genomics server can't find the genes, the endpoint returns HTTP 502.
+
+The amplification rule uses the Cancer Genome Interpreter catalog of cancer genes (`data/cgi_cancer_genes_upon_mutations_or_CNAs.tsv` and `data/cgi_cancer_acronyms.tsv`, dated 10 May 2017, stored unmodified with manifests), licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/): non-commercial use only, with attribution to the Cancer Genome Interpreter (Tamborero et al., Genome Med 2018;10:25). The CGI codes for each tumor type are in `data/cgi_tumor_types.csv`. Replace the catalog when CGI sends a newer list.
 
 ## Variant Input
 
@@ -95,7 +120,7 @@ After deployment, the interactive API docs should be available at `/docs` on the
 
 This is an incremental implementation.
 
-- Current behavior: HGVS and SPDI input, NCBI-backed SPDI-to-HGVS translation, ClinGen-backed normalization, Ensembl VEP annotation (with CADD and SpliceAI), population, computational, hotspot, predictive (ClinVar and CIViC), OM1, OP2, and ClinMAVE-backed functional evidence scoring, and single-Observation prediction output for the prediction endpoints
+- Current behavior: HGVS and SPDI input, NCBI-backed SPDI-to-HGVS translation, ClinGen-backed normalization, Ensembl VEP annotation (with CADD and SpliceAI), population, computational, hotspot, predictive (ClinVar and CIViC), OM1, OP2, and ClinMAVE-backed functional evidence scoring, prediction output as FHIR Observations (a Bundle from every prediction endpoint), and structural-variant classification
 - Planned later behavior: additional evidence pipelines and further scoring refinements
 
 The current rule set is deliberately narrower than mature manual-curation frameworks. Many disease-specific, gene-specific, and expert-panel-specific caveats and special cases are still documented limitations rather than automated logic.
@@ -124,7 +149,7 @@ Current annotation behavior includes:
 - no additional VEP fallback after those two query forms (each is retried on timeouts, network errors, 429, and 5xx)
 - backfilling `transcript_hgvs.mane_select_b38` from VEP when ClinGen does not provide MANE Select but VEP does
 
-The current single-variant prediction payload from `GET /predictOncogenicity` includes:
+The current single-variant prediction from `GET /predictOncogenicity` is a FHIR `Bundle` (`type` `collection`, `total` 1) holding one Observation, which includes:
 
 - top-level `Observation.issued` for the prediction timestamp
 - top-level `Observation.extension` carrying the submitted variant string exactly as provided (HGVS or SPDI), plus a `tumor-type` extension (`https://oncogenicity-predictor.example/fhir/StructureDefinition/tumor-type`, `valueString`) when `tumorType` was supplied

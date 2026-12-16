@@ -64,7 +64,7 @@ def _build_concept(
     coding = []
     if code is not None or display is not None:
         coding.append(Coding(system=TEMP_CODE_SYSTEM, code=code, display=display))
-    return CodeableConcept(coding=coding, text=text)
+    return CodeableConcept(coding=coding or None, text=text)
 
 
 def _build_pipeline_component(

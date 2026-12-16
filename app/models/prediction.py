@@ -49,7 +49,7 @@ class Coding(BaseModel):
 
 
 class CodeableConcept(BaseModel):
-    coding: list[Coding] = Field(default_factory=list)
+    coding: list[Coding] | None = None
     text: str | None = None
 
 
@@ -65,7 +65,9 @@ class Annotation(BaseModel):
 class ObservationComponent(BaseModel):
     code: CodeableConcept
     valueInteger: int | None = None
-    interpretation: list[CodeableConcept] = Field(default_factory=list)
+    valueBoolean: bool | None = None
+    valueCodeableConcept: CodeableConcept | None = None
+    interpretation: list[CodeableConcept] | None = None
     dataAbsentReason: CodeableConcept | None = None
 
 

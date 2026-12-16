@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This document is the working specification for the oncogenicity evidence pipelines, the current overall score aggregation layer, and the current single-Observation prediction rendering.
+This document is the working specification for the oncogenicity evidence pipelines, the current overall score aggregation layer, the current prediction rendering, and the structural-variant rules.
 
 It describes algorithm version 2 (`ALGORITHM_VERSION` in `app/version.py`; changes listed in [CHANGELOG.md](../CHANGELOG.md)). The version 1 rules are in this file at the `v1.0.0` tag.
 
@@ -534,7 +534,7 @@ The highest-priority deferred caveats are:
 
 ## Current Prediction Rendering
 
-The prediction endpoints currently return one FHIR Observation-style object per variant.
+The prediction endpoints currently return one FHIR Observation-style object per variant, in a Bundle (also for `GET /predictOncogenicity`).
 
 Current rendering intent:
 
@@ -568,6 +568,31 @@ The final client-facing result does not embed `AnnotatedVariant` or `NormalizedV
 - `source`
 - `matchedData`
 - `evidenceStatement`
+
+## Structural Variant Rules
+
+`GET` and `POST /predictSVOncogenicity` classify a structural variant's effect on each gene it touches, separately from the scoring above. The rules are this project's own, built from published pieces (Horak 2022 OVS1, Abou Tayoun 2018 PVS1, Riggs 2020, CGI, PCGR thresholds), and are not validated. Coordinates are 0-based, half-open; the transcript is the gene's OncoKB RefSeq transcript for the build, else its MANE transcript.
+
+1. **Possibly oncogenic: loss of function in a tumor suppressor** (OncoKB TSG or ONCOGENE_AND_TSG), when any holds:
+   - VEP gives a loss-of-function term on the transcript: transcript_ablation, feature_truncation (only with coding_sequence_variant), feature_ablation, exon_loss_variant, stop_gained, frameshift_variant, splice_acceptor_variant, splice_donor_variant, start_lost;
+   - a deletion removes coding sequence (whole gene, or all or part of a coding exon), at any copy number;
+   - an inversion has exactly one breakpoint between the start and stop codons, or the inverted segment contains all or part of a coding exon (an inversion with both breakpoints in the same intron doesn't count);
+   - an insertion in coding sequence, or an intragenic tandem duplication (a plain `<DUP>` counts as tandem) that adds coding bases, shifts the frame with NMD predicted. NMD is predicted unless the frameshift is in the last exon or the last 50 nt of the penultimate exon; without the sequence, the frameshift's position stands in for the new stop codon. The number of coding bases added must be known: the exact insertion length (`SVLEN`, or a literal `ALT`), or the duplicated span.
+2. **Possibly oncogenic: amplification of an oncogene** (OncoKB ONCOGENE or ONCOGENE_AND_TSG), when the gain covers the gene's whole coding sequence, its copy number is ≥ 5, and CGI's catalog lists amplification of the gene in the patient's tumor type. CGI's pan-cancer code `CANCER` doesn't count. Tumor types without CGI codes in `data/cgi_tumor_types.csv` can't satisfy this rule.
+3. **VUS** otherwise, with one of three reasons: not a cancer gene; rules don't apply; not enough information (no tumor type, or no CGI codes for it, for an amplification; imprecise breakpoints that matter; unknown insertion length or copy number; no transcript coordinates).
+
+A CNV counts as a deletion when its copy number is below 2 and as a gain when above 2; at exactly 2 the rules don't apply. A DUP is a gain for rule 2 when it has a copy number.
+
+**Deletions: no frame or NMD check.** We don't check frame or NMD for deletions, following OVS1 in the ClinGen/CGC/VICC SOP (Horak 2022), which counts any single- or multi-exon deletion in a tumor suppressor as a null variant. The SOP's caveats (caution at the extreme 3′ end, and for exon loss that leaves the rest of the protein intact) are not applied, as for simple variants. OVS1 alone gives Likely oncogenic. Two practical reasons support that choice:
+
+- In a tumor suppressor, losing a coding exon usually disrupts function whether or not the frame is kept.
+- SV breakpoints are often imprecise, so working out the frame for a deletion would often fail.
+
+**Imprecise breakpoints:** the coordinate checks are repeated with each breakpoint moved to the ends of its `CIPOS`/`CIEND` interval. If any result differs from the result at the reported breakpoints, the gene is VUS (not enough information), even if VEP gave a loss-of-function term; otherwise the reported breakpoints are used.
+
+**Output:** each rule tested for a gene is one Observation component, like the evidence components of `predictOncogenicity`: the code is the rule (`tsg-loss-of-function` or `oncogene-amplification`), `valueBoolean` says whether it was met, and `interpretation.text` says why. When there isn't enough information to tell, `dataAbsentReason` (`unknown`, with the reason as text) replaces the value. A gene with no rule tested (not a cancer gene, or a change no rule covers) has no rule components.
+
+**VEP** is called only for tumor suppressors. If it fails after retries, the coordinate checks still apply and the reason says VEP was unavailable.
 
 ## Known Gaps
 

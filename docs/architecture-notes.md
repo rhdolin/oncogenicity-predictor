@@ -5,7 +5,7 @@
 - Framework: FastAPI
 - Deployment target: Render
 - Public contract: single-variant `GET` endpoints and batch `POST`
-- Current response format: `GET /annotateVariant` returns internal `AnnotatedVariant`; `GET /summarizeEvidence` returns the internal evidence summary; `GET /predictOncogenicity` returns a single FHIR `Observation`; `POST /predictOncogenicity` returns a FHIR `Bundle` containing one prediction `Observation` per input variant
+- Current response format: `GET /annotateVariant` returns internal `AnnotatedVariant`; `GET /summarizeEvidence` returns the internal evidence summary; `GET /predictOncogenicity` returns a FHIR `Bundle` holding one prediction `Observation`; `POST /predictOncogenicity` returns a FHIR `Bundle` containing one prediction `Observation` per input variant; `GET` and `POST /predictSVOncogenicity` return a FHIR `Bundle` with one `Observation` per structural variant and gene
 - Target client-facing prediction payload: FHIR Observation content built from evidence summary plus final score/classification, without embedding internal `AnnotatedVariant` or `NormalizedVariant` objects
 - Scope: deterministic service implementation of the scoring approach described in https://pmc.ncbi.nlm.nih.gov/articles/PMC9081216/
 
@@ -24,7 +24,7 @@
 
 - The deployed API has already been validated on Render.
 - The current non-stub implementation slice is variant normalization, first-pass annotation, the population, computational, hotspot, predictive, OM1, OP2, and functional evidence pipelines, plus final score aggregation, interaction suppression, and compact FHIR Observation rendering.
-- `GET /annotateVariant` returns the internal annotation-layer result, `GET /summarizeEvidence` returns the raw evidence summary before FHIR mapping, `GET /predictOncogenicity` returns a single FHIR `Observation`, and `POST /predictOncogenicity` returns a FHIR `Bundle` of prediction `Observation` resources.
+- `GET /annotateVariant` returns the internal annotation-layer result, `GET /summarizeEvidence` returns the raw evidence summary before FHIR mapping, `GET /predictOncogenicity` returns a FHIR `Bundle` holding one prediction `Observation`, and `POST /predictOncogenicity` returns a FHIR `Bundle` of prediction `Observation` resources.
 - Submitted variants may be provided in HGVS or SPDI format; the format is detected automatically (SPDI is `sequence:position:deletion:insertion`, so it has three colons where HGVS has one).
 - For both formats, the reference sequence must be an `NC_` or `NM_` accession. Other prefixes are rejected before any external call is made.
 - SPDI input is translated to HGVS through the NCBI Variation Services `GET /spdi/{spdi}/hgvs` endpoint before ClinGen normalization. NCBI asks clients to limit requests to 1 per second, so these calls are paced in-process to at most one per second. NCBI error messages are passed through in the HTTP 400 response.
@@ -138,9 +138,22 @@ Notes:
 - `GET /annotateVariant` is the explicit annotation-oriented single-variant endpoint.
 - `GET /summarizeEvidence` currently returns `OncogenicityPredictionSummary`, which also echoes `algorithmVersion`, the supplied `tumorType` (or `null`), and `annotationError` (or `null`).
 - The algorithm version is defined once in `app/version.py` (`ALGORITHM_VERSION`) and used by the FastAPI/OpenAPI version, FHIR `Observation.method` (`coding[0].version` and `text`), the summary's `algorithmVersion`, and the `/` and `/health` responses. Development builds carry a `-dev` suffix.
-- Prediction endpoints currently return a single FHIR Observation-style object with `issued`, a custom extension carrying the submitted variant string exactly as provided (HGVS or SPDI), a `tumor-type` extension when `tumorType` was supplied, a versioned `method`, an overall score, a final classification, and only the score-contributing evidence components.
+- Prediction endpoints currently return FHIR Observation-style objects, always in a Bundle, each with `issued`, a custom extension carrying the submitted variant string exactly as provided (HGVS or SPDI), a `tumor-type` extension when `tumorType` was supplied, a versioned `method`, an overall score, a final classification, and only the score-contributing evidence components.
 - Batch prediction requests return a FHIR bundle with a list of FHIR observations, one per variant.
 - Prediction success/failure is currently expressed through the internal summary surface rather than by embedding the internal annotation result into the clinician-facing FHIR output.
 - FHIR rendering currently lives in `app/services/fhir/observation_builder.py` and is intentionally lightweight rather than profile-complete.
+
+## Structural Variant Flow
+
+Structural variants take a separate path, all in `app/services/sv_oncogenicity.py`; it shares only gene roles, the VEP retry and pacing settings, and the Observation helpers with the simple-variant pipeline.
+
+1. Validate every VCF row of the request (8 fixed columns; supported SV type, chromosome and INFO values) before any network call; anything invalid is HTTP 400.
+2. Find the genes the SV touches with the genomics server's `find-the-gene` on the SV ± 5 kb (for an inversion, each breakpoint ± 5 kb), in windows of at most 10 Mb, since one call over a chromosome arm times out at Heroku's 30-second limit. The chromosome's NC_ accession comes from `get-feature-coordinates?chromosome=`.
+3. Look up each gene's OncoKB role. A non-cancer gene is VUS with no further calls.
+4. For each cancer gene, take the transcript (OncoKB RefSeq for the build, else the gene's MANE transcript) and get its coding start/end, strand and exons from `get-feature-coordinates?transcript=`.
+5. For tumor suppressors, call Ensembl VEP's region endpoint once per SV, with the SV clipped to each gene ± 5 kb as a symbolic VCF line (the gene symbol in the ID column). If VEP fails after retries, the coordinate checks still run.
+6. Apply the rules (see `docs/evidence-and-scoring.md`) and build one Observation per SV and gene.
+
+The genomics server's base URL is set with `GENOMICS_SERVER_URL` (default `https://fhir-gen-ops.herokuapp.com`); its calls are retried on timeouts, network errors, 429 and 5xx. If it can't find the genes, the request returns HTTP 502. A `GET /predictSVOncogenicity` carries the VCF row in its query string, so `app/main.py` adds a filter to uvicorn's access log that drops that query string.
 
 Deferred caveats worth future implementation are currently documented in the evidence-and-scoring spec rather than automated. More broadly, the algorithm intentionally leaves many disease-specific, gene-specific, and expert-panel-specific caveats unimplemented in favor of a smaller reproducible automated core. The highest-value deferred items remain `OVS1` splice and 3' end nuance, splicing-aware suppression of protein-level criteria, hotspot caution for truncating-driven hotspots, functional evidence downgrading, hereditary predisposition population-threshold overrides, and other expert-panel exception logic.
