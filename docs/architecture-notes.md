@@ -150,7 +150,7 @@ Structural variants take a separate path, all in `app/services/sv_oncogenicity.p
 1. Validate every VCF row of the request (8 fixed columns; supported SV type, chromosome and INFO values) before any network call; anything invalid is HTTP 400.
 2. Find the genes the SV touches with the genomics server's `find-the-gene` on the SV ± 5 kb (for an inversion, each breakpoint ± 5 kb), in windows of at most 10 Mb, since one call over a chromosome arm times out at Heroku's 30-second limit. The chromosome's NC_ accession comes from `get-feature-coordinates?chromosome=`.
 3. Look up each gene's OncoKB role. A non-cancer gene is VUS with no further calls.
-4. For each cancer gene, take the transcript (OncoKB RefSeq for the build, else the gene's MANE transcript) and get its coding start/end, strand and exons from `get-feature-coordinates?transcript=`.
+4. For each cancer gene whose rules need it, take the transcript (OncoKB RefSeq for the build, else the gene's MANE transcript) and get its coding start/end, strand and exons from `get-feature-coordinates?transcript=`; these lookups run in parallel. A transcript whose coding start or end doesn't fall inside one of its exons isn't used, since some coding starts on the genomics server have been wrong; the rules that need it then give not enough information.
 5. For tumor suppressors, call Ensembl VEP's region endpoint once per SV, with the SV clipped to each gene ± 5 kb as a symbolic VCF line (the gene symbol in the ID column). If VEP fails after retries, the coordinate checks still run.
 6. Apply the rules (see `docs/evidence-and-scoring.md`) and build one Observation per SV and gene.
 
