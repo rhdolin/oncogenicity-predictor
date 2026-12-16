@@ -592,7 +592,7 @@ A CNV counts as a deletion when its copy number is below 2 and as a gain when ab
 
 **Output:** each rule tested for a gene is one Observation component, like the evidence components of `predictOncogenicity`: the code is the rule (`tsg-loss-of-function` or `oncogene-amplification`), `valueBoolean` says whether it was met, and `interpretation.text` says why. When there isn't enough information to tell, `dataAbsentReason` (`unknown`, with the reason as text) replaces the value. A gene with no rule tested (not a cancer gene, or a change no rule covers) has no rule components.
 
-**VEP** is called only for tumor suppressors. If it fails after retries, the coordinate checks still apply and the reason says VEP was unavailable.
+**VEP** is called only for tumor suppressors, and not for one that a deletion or duplication covers whole, with 5 kb on each side, at every end of the breakpoint intervals: the coordinate check settles those (a deletion removes the coding sequence; a duplication leaves a whole copy, so it isn't a loss of function). Transcript coordinates are fetched only when a rule tested uses them: not for a duplication containing a whole tumor suppressor, nor for the amplification rule when the copy number is unknown or below 5. If VEP fails after retries, the coordinate checks still apply and the reason says VEP was unavailable.
 
 ## Known Gaps
 

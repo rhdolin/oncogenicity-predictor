@@ -10,6 +10,15 @@ Versions follow semantic versioning keyed to scoring behaviour:
 
 The running version is reported by `GET /health` and in each FHIR Observation's `method.coding[0].version`.
 
+## [2.1.2] - 2026-12-16
+
+No score, evidence code, or classification changes.
+
+### Fixed
+
+- **Faster `/predictSVOncogenicity` for large SVs.** VEP is no longer called for a tumor suppressor that a deletion or duplication covers whole (with its 5 kb flanks, at every end of the breakpoint intervals), since the coordinate check settles it. Transcript coordinates are fetched only when a rule tested uses them, and genomics server lookups (gene windows, transcript coordinates) run in parallel. Classifications are unchanged: checked against 2.1.1 on 52 real SVs reaching up to 708 genes each (635 s in all before, 198 s after; a 708-gene duplication went from 296 s to 27 s). One reason can change: a tumor suppressor that a duplication contains whole, and whose transcript coordinates can't be fetched, is now VUS because the rules don't apply rather than for not enough information, since it no longer needs them.
+- A duplication containing a whole tumor suppressor now says so: "The duplication contains all of <gene>; duplicating a whole gene isn't a loss of function." (was "No loss of function of <transcript> found.").
+
 ## [2.1.1] - 2026-12-16
 
 No score, evidence code, or classification changes.

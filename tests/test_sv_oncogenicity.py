@@ -32,18 +32,24 @@ APC_TX = TranscriptStructure(
 ERBB2_TX = TranscriptStructure("NM_004448.4", "+", 10100, 11500, ((10000, 10500), (11000, 12000)))
 NTRK1_TX = TranscriptStructure("NM_002529.4", "+", 20100, 21500, ((20000, 20500), (21000, 22000)))
 
+# PTEN (TSG), + strand, far enough from the chromosome start for an SV to contain it with its 5 kb flanks.
+PTEN_TX = TranscriptStructure("NM_000314.8", "+", 50500, 59000, ((50000, 51000), (54000, 55000), (58000, 60000)))
+
 GENES = {
     "APC": ("5", GeneHit("APC", 1000, 4500, ("NM_000038.6",), "HGNC:583"), APC_TX),
     "ERBB2": ("17", GeneHit("ERBB2", 10000, 12000, ("NM_004448.4",), "HGNC:3430"), ERBB2_TX),
     "NTRK1": ("1", GeneHit("NTRK1", 20000, 22000, ("NM_002529.4",), "HGNC:8031"), NTRK1_TX),
     "OR4F5": ("1", GeneHit("OR4F5", 30000, 31000, ("NM_001005484.2",), "HGNC:14825"), None),
+    "PTEN": ("10", GeneHit("PTEN", 50000, 60000, ("NM_000314.8",), "HGNC:9588"), PTEN_TX),
 }
 
 
 @pytest.fixture
 def network(monkeypatch: pytest.MonkeyPatch):
     """Genes are those whose span intersects the queried region; VEP terms are scripted per gene."""
-    state = {"find_calls": [], "vep_lines": [], "vep_terms": {}, "vep_error": None, "find_error": None}
+    state = {
+        "find_calls": [], "structure_calls": [], "vep_lines": [], "vep_terms": {}, "vep_error": None, "find_error": None,
+    }
 
     def fake_find_genes(chromosome, start, end, build):
         state["find_calls"].append((chromosome, start, end, build))
@@ -54,6 +60,7 @@ def network(monkeypatch: pytest.MonkeyPatch):
         ]
 
     def fake_structure(transcript, build):
+        state["structure_calls"].append(transcript.split(".")[0])
         for _, _, tx in GENES.values():
             if tx is not None and tx.transcript.split(".")[0] == transcript.split(".")[0]:
                 return tx
@@ -446,3 +453,44 @@ def test_transcript_falls_back_to_mane_when_oncokb_has_no_refseq(monkeypatch) ->
     )
     sv._transcript_structure(GeneHit("FHIT", 0, 10, ("NM_002012.4",)), "GRCh38")
     assert requested == ["NM_002012.4"]
+
+
+# --- Lookups skipped when a rule doesn't need them (2.1.2); classifications as before ---------------------------
+
+
+def test_duplication_containing_whole_tsg_is_not_lof_without_vep_or_transcript(network) -> None:
+    obs = _by_gene(_observations(_get("chr10 40000 . N <DUP> . PASS SVTYPE=DUP;END=70000")))["PTEN"]
+    code, text = _classification(obs)
+    assert code == "vus" and "rules don't apply" in text
+    assert _rule(obs, LOF_RULE) is False
+    assert "duplicating a whole gene isn't a loss of function" in _component(obs, LOF_RULE)["interpretation"][0]["text"]
+    assert network["vep_lines"] == []
+    assert "NM_000314" not in network["structure_calls"]
+
+
+def test_duplication_with_breakpoint_near_tsg_still_uses_vep_and_transcript(network) -> None:
+    # The start is within 5 kb of PTEN, so the gene isn't contained with its flanks
+    obs = _by_gene(_observations(_get("chr10 47000 . N <DUP> . PASS SVTYPE=DUP;END=70000")))["PTEN"]
+    assert _rule(obs, LOF_RULE) is False
+    assert any(" PTEN " in f" {line} " for line in network["vep_lines"])
+    assert "NM_000314" in network["structure_calls"]
+
+
+def test_imprecise_duplication_that_may_not_contain_tsg_still_uses_vep(network) -> None:
+    # Contained at the reported breakpoints, but not at the far end of the start's interval
+    _observations(_get("chr10 44000 . N <DUP> . PASS SVTYPE=DUP;END=70000;CIPOS=0,2000"))
+    assert any(" PTEN " in f" {line} " for line in network["vep_lines"])
+
+
+def test_deletion_containing_whole_tsg_is_lof_without_vep(network) -> None:
+    obs = _by_gene(_observations(_get("chr10 40000 . N <DEL> . PASS SVTYPE=DEL;END=70000")))["PTEN"]
+    assert _classification(obs)[0] == "possibly-oncogenic"
+    assert _rule(obs, LOF_RULE) is True
+    assert network["vep_lines"] == []
+
+
+def test_gain_without_copy_number_fetches_no_oncogene_transcript(network) -> None:
+    obs = _by_gene(_observations(_get("chr17 9000 . N <DUP> . PASS SVTYPE=DUP;END=13000", "Breast Cancer")))["ERBB2"]
+    assert _rule(obs, AMPLIFICATION_RULE) == "unknown"
+    assert "copy number is unknown" in _component(obs, AMPLIFICATION_RULE)["dataAbsentReason"]["text"]
+    assert "NM_004448" not in network["structure_calls"]

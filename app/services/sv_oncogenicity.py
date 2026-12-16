@@ -39,8 +39,11 @@ published pieces, and not validated. Sections, in order of use:
 6. Pipeline for one SV: genes from ``find-the-gene`` on the SV +/- 5 kb (for an
    inversion, each breakpoint +/- 5 kb); each gene's OncoKB role (a non-cancer
    gene is VUS with no further calls); for cancer genes, the transcript (OncoKB
-   RefSeq for the build, else the gene's MANE transcript) and its coordinates;
-   for tumor suppressors, VEP; then the rules.
+   RefSeq for the build, else the gene's MANE transcript) and its coordinates,
+   when a rule tested uses them; for tumor suppressors, VEP, except for a gene
+   a deletion or duplication covers whole (with its flanks, at every end of the
+   breakpoint windows), which the coordinate check settles; then the rules.
+   Genomics server lookups run in parallel.
 7. FHIR Observation per SV x gene: classification (``possibly-oncogenic`` or
    ``vus``) with the reason as text; the gene (``gene-studied``, LOINC 48018-6,
    coded with its HGNC ID) and the build (``reference-sequence-assembly``, LOINC
@@ -60,6 +63,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from itertools import product
 from pathlib import Path
@@ -439,9 +443,15 @@ def find_genes(chromosome: str, start: int, end: int, build: GenomeBuild) -> lis
     hits: dict[str, GeneHit] = {}
     window_start = max(start, 0)
     end = max(end, window_start + 1)
+    windows = []
     while window_start < end:
         window_end = min(window_start + FIND_THE_GENE_MAX_WINDOW, end)
-        payload = _get_json("/utilities/find-the-gene", {"range": f"{accession}:{window_start}-{window_end}"})
+        windows.append(f"{accession}:{window_start}-{window_end}")
+        window_start = window_end
+    # Windows are fetched in parallel, and read in genomic order
+    with ThreadPoolExecutor(max_workers=PARALLEL_REQUESTS) as pool:
+        payloads = list(pool.map(lambda window: _get_json("/utilities/find-the-gene", {"range": window}), windows))
+    for payload in payloads:
         for record in payload if isinstance(payload, list) else []:
             symbol = record.get("geneSymbol")
             coordinates = record.get(coordinate_key)
@@ -455,7 +465,6 @@ def find_genes(chromosome: str, start: int, end: int, build: GenomeBuild) -> lis
                 mane_transcripts=tuple(record.get("MANE") or ()),
                 hgnc_id=record.get("geneId") or None,
             )
-        window_start = window_end
     return list(hits.values())
 
 
@@ -604,6 +613,9 @@ class GeneContext:
     transcript: TranscriptStructure | None
     vep_terms: list[str] | None = None  # consequence terms on the transcript; None if VEP wasn't available
     vep_unavailable: bool = False
+    # The SV covers the whole gene (with its flanks) at every end of the breakpoint windows; then no transcript is
+    # fetched unless a rule needs one (see _needs_transcript)
+    contained: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -668,7 +680,7 @@ def classify(
     tests_lof = is_tsg and change in {"DEL", "DUP", "INS", "INV"}
     tests_amplification = is_oncogene and change == "DUP"
     tx = gene.transcript
-    if tx is None:
+    if tx is None and _needs_transcript(sv, change, gene.contained, tests_lof, tests_amplification):
         statement = f"No transcript coordinates for {gene.symbol}."
         outcomes = [
             RuleOutcome(rule, OUTCOME_NOT_ENOUGH_INFORMATION, statement)
@@ -682,7 +694,13 @@ def classify(
     vep_note = " VEP was unavailable; coordinate checks only." if gene.vep_unavailable else ""
     outcomes: list[RuleOutcome] = []
 
-    if tests_lof:
+    if tests_lof and change == "DUP" and gene.contained:
+        # Duplicating a whole gene leaves a copy intact: not a loss of function (as the coordinate check would find)
+        outcomes.append(RuleOutcome(
+            RULE_LOF, OUTCOME_NOT_MET,
+            f"The duplication contains all of {gene.symbol}; duplicating a whole gene isn't a loss of function.",
+        ))
+    elif tests_lof:
         outcome, detail = _lof_with_uncertainty(sv, change, tx)
         if outcome == _UNCERTAIN:
             outcomes.append(RuleOutcome(
@@ -910,6 +928,8 @@ def _amplification(
 
 
 GENE_FLANK = 5_000
+# Genomics server requests made at once (find-the-gene windows, transcript coordinates)
+PARALLEL_REQUESTS = 8
 CANCER_GENE_ROLES = {GENE_ROLE_ONCOGENE, GENE_ROLE_TSG, GENE_ROLE_BOTH}
 TSG_ROLES = {GENE_ROLE_TSG, GENE_ROLE_BOTH}
 
@@ -923,12 +943,25 @@ def predict_structural_variant(
     hits = sorted(_find_genes(sv, build), key=lambda hit: (hit.start, hit.symbol))
     roles = {hit.symbol: classify_base_gene_role(hit.symbol) for hit in hits}
 
-    transcripts: dict[str, TranscriptStructure | None] = {}
-    for hit in hits:
-        if roles[hit.symbol] in CANCER_GENE_ROLES:
-            transcripts[hit.symbol] = _transcript_structure(hit, build)
+    change = effective_change(sv)
+    contained = {hit.symbol: _contains_gene(sv, change, hit) for hit in hits}
 
-    vep_terms, vep_unavailable = _vep_terms(sv, build, hits, roles, transcripts)
+    # Transcript coordinates only where a rule tested needs them, fetched in parallel
+    wanted = [
+        hit for hit in hits
+        if roles[hit.symbol] in CANCER_GENE_ROLES and _needs_transcript(
+            sv, change, contained[hit.symbol],
+            roles[hit.symbol] in TSG_ROLES and change in {"DEL", "DUP", "INS", "INV"},
+            roles[hit.symbol] in {GENE_ROLE_ONCOGENE, GENE_ROLE_BOTH} and change == "DUP",
+        )
+    ]
+    transcripts: dict[str, TranscriptStructure | None] = {}
+    if wanted:
+        with ThreadPoolExecutor(max_workers=PARALLEL_REQUESTS) as pool:
+            for hit, structure in zip(wanted, pool.map(lambda item: _transcript_structure(item, build), wanted)):
+                transcripts[hit.symbol] = structure
+
+    vep_terms, vep_unavailable = _vep_terms(sv, build, hits, roles, transcripts, contained)
     tumor_codes = cgi_tumor_codes(tumor_type)
 
     results = []
@@ -942,7 +975,8 @@ def predict_structural_variant(
             role=roles[hit.symbol],
             transcript=transcript,
             vep_terms=terms,
-            vep_unavailable=vep_unavailable and roles[hit.symbol] in TSG_ROLES,
+            vep_unavailable=vep_unavailable and roles[hit.symbol] in TSG_ROLES and not contained[hit.symbol],
+            contained=contained[hit.symbol],
         )
         result = classify(sv, context, tumor_codes, tumor_type)
         result.hgnc_id = hit.hgnc_id
@@ -962,6 +996,33 @@ def _find_genes(sv: StructuralVariant, build: GenomeBuild) -> list[GeneHit]:
     return find_genes(sv.chromosome, max(sv.start - GENE_FLANK, 0), sv.end + GENE_FLANK, build)
 
 
+def _contains_gene(sv: StructuralVariant, change: str | None, hit: GeneHit) -> bool:
+    """Whether a deletion or duplication covers the gene and its flanks at every end of the breakpoint windows.
+
+    Then the coordinate check decides the loss-of-function rule without VEP: a deletion removes the gene's coding
+    sequence (met), and a duplication leaves a whole copy (not met).
+    """
+    if change not in {"DEL", "DUP"}:
+        return False
+    corners = _breakpoint_corners(sv) or [(sv.start, sv.end)]
+    return all(start <= hit.start - GENE_FLANK and hit.end + GENE_FLANK <= end for start, end in corners)
+
+
+def _needs_transcript(
+    sv: StructuralVariant, change: str | None, contained: bool, tests_lof: bool, tests_amplification: bool
+) -> bool:
+    """Whether a rule tested uses the gene's transcript coordinates.
+
+    The loss-of-function rule does, except for a duplication containing the whole gene. The amplification rule does
+    only when the copy number is known and at least 5; otherwise it stops before using them.
+    """
+    lof_needs = tests_lof and not (change == "DUP" and contained)
+    amplification_needs = (
+        tests_amplification and sv.copy_number is not None and sv.copy_number >= AMPLIFICATION_MIN_COPY_NUMBER
+    )
+    return lof_needs or amplification_needs
+
+
 def _transcript_structure(hit: GeneHit, build: GenomeBuild) -> TranscriptStructure | None:
     transcript = oncokb_transcript(hit.symbol, build) or (hit.mane_transcripts[0] if hit.mane_transcripts else None)
     if transcript is None:
@@ -979,13 +1040,15 @@ def _vep_terms(
     hits: list[GeneHit],
     roles: dict[str, str | None],
     transcripts: dict[str, TranscriptStructure | None],
+    contained: dict[str, bool],
 ) -> tuple[dict[str, dict[str, list[str]]], bool]:
     change = effective_change(sv)
     if change not in {"DEL", "DUP", "INS", "INV"}:
         return {}, False
     lines = []
     for hit in hits:
-        if roles[hit.symbol] not in TSG_ROLES or transcripts.get(hit.symbol) is None:
+        # VEP is consulted only when the coordinate check finds no loss of function, which a contained gene settles
+        if roles[hit.symbol] not in TSG_ROLES or transcripts.get(hit.symbol) is None or contained[hit.symbol]:
             continue
         if change == "INS":
             start = end = sv.start
