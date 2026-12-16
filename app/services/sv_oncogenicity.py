@@ -31,7 +31,8 @@ published pieces, and not validated. Sections, in order of use:
       predicted).
    2. Possibly oncogenic: amplification of an oncogene (OncoKB ONCOGENE or
       ONCOGENE_AND_TSG): copy number >= 5 over the whole coding sequence, and
-      CGI lists amplification of the gene in the patient's tumor type.
+      the Cancer Genome Interpreter (CGI) catalog lists amplification of the gene
+      as a driver in the patient's tumor type.
    3. VUS otherwise: not a cancer gene; rules don't apply; not enough information.
    Without the sequence, the new stop codon after a frameshift is approximated
    by the frameshift's position when predicting NMD.
@@ -892,13 +893,17 @@ def _amplification(
     if tumor_type is None:
         return _MISSING, "no tumor type was given for the amplification"
     if tumor_codes is None:
-        return _MISSING, f"CGI's catalog has no codes mapped for {tumor_type}"
+        return _MISSING, f"the Cancer Genome Interpreter catalog doesn't cover {tumor_type}"
     if cgi_lists_amplification(symbol, tumor_codes):
         return _FIRED, (
-            f"Copy number {sv.copy_number:g} covers {tx.transcript}, and CGI lists amplification of {symbol} "
-            f"in {tumor_type}."
+            f"Copy number {sv.copy_number:g} covers {tx.transcript}, and amplification of {symbol} is listed as a "
+            f"driver of {tumor_type} in the Cancer Genome Interpreter catalog."
         )
-    return _NOT_FIRED, f"CGI doesn't list amplification of {symbol} in {tumor_type}."
+    # Clinicians read these statements: name the catalog in full, and say where the driver isn't listed rather than
+    # that it isn't a driver (the catalog is a 2017 download)
+    return _NOT_FIRED, (
+        f"Amplification of {symbol} isn't listed as a driver of {tumor_type} in the Cancer Genome Interpreter catalog."
+    )
 
 
 # --- Pipeline for one SV -----------------------------------------------------------------------------

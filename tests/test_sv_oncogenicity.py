@@ -157,7 +157,7 @@ def test_ntrk1_gain_in_nsclc_is_vus_because_cgi_does_not_list_it(network) -> Non
     obs = _by_gene(_observations(_get(row, "Non-Small Cell Lung Cancer")))["NTRK1"]
     code, text = _classification(obs)
     assert code == "vus"
-    assert "rules don't apply" in text and "CGI doesn't list amplification of NTRK1" in text
+    assert "rules don't apply" in text and "Amplification of NTRK1 isn't listed as a driver of Non-Small Cell Lung Cancer" in text
 
 
 def test_three_prime_utr_only_deletion_of_tsg_is_vus(network) -> None:

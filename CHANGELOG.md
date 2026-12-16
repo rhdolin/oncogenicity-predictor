@@ -10,6 +10,14 @@ Versions follow semantic versioning keyed to scoring behaviour:
 
 The running version is reported by `GET /health` and in each FHIR Observation's `method.coding[0].version`.
 
+## [2.1.1] - 2026-12-16
+
+No score, evidence code, or classification changes.
+
+### Fixed
+
+- **Clearer amplification statements** from `/predictSVOncogenicity`, which clinicians read: the catalog is named in full instead of "CGI", and a missing listing says where the driver isn't listed rather than implying it isn't a driver. For example, "CGI doesn't list amplification of PRKDC in Non-Small Cell Lung Cancer." is now "Amplification of PRKDC isn't listed as a driver of Non-Small Cell Lung Cancer in the Cancer Genome Interpreter catalog." Likewise for a met rule, and for a tumor type the catalog doesn't cover.
+
 ## [2.1.0] - 2026-12-16
 
 No existing score, evidence code, or classification changes.
