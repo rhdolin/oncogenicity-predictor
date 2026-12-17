@@ -8,11 +8,11 @@ Semantic versioning keyed to scoring behaviour (docs/v2-design.md section 4):
 
 Used by the FastAPI app version, the FHIR ``Observation.method`` (coding version
 and text), the ``algorithmVersion`` field of the evidence summary, and the
-``/`` and ``/health`` responses. Pre-release builds carry a ``-dev`` suffix;
-it is removed when the version is released and tagged.
+``/`` and ``/health`` responses. Changed only when a version is released: set
+it to the new number in the commit that is tagged.
 """
 
 ALGORITHM_NAME = "OncogenicityPredictor"
 ALGORITHM_CODE = "oncogenicity-predictor"
-ALGORITHM_VERSION = "3.1.0"
+ALGORITHM_VERSION = "2.0.0"
 REPOSITORY_URL = "https://github.com/rhdolin/oncogenicity-predictor"

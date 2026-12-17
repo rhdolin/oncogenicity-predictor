@@ -8,52 +8,23 @@ Versions follow semantic versioning keyed to scoring behaviour:
 - **minor**: output or API additions that change no score, and curated-data refreshes
 - **patch**: fixes with no intended scoring change, and documentation
 
+A version is released when a piece of work is complete and tested; its number is chosen then, from what changed since the last release. To release, set `ALGORITHM_VERSION` in `app/version.py` to the new number, rename [Unreleased] to the version and date, commit, tag, and publish a GitHub release. Between releases, changes are listed under [Unreleased] and the code keeps reporting the last release.
+
 The running version is reported by `GET /health` and in each FHIR Observation's `method.coding[0].version`.
 
-## [3.1.0] - 2026-12-16
+## [Unreleased]
 
-No score, evidence code, or classification changes for the genes reported before.
-
-### Added
-
-- **Genes an inversion flips whole are reported.** `/predictSVOncogenicity` looked for an inversion's genes only within 5 kb of each breakpoint, so a gene inside the inverted segment got no Observation and a client could only say it wasn't assessed. The whole segment is now searched, and a gene it contains, with 5 kb on each side at every end of the breakpoint intervals, is VUS because the rules don't apply. For a tumor suppressor, loss of function is not met: "The inversion contains all of PTEN without breaking it, so the gene is intact." Such genes need no transcript coordinates or VEP. Like a large deletion or duplication, a large inversion can now return many genes.
-- **Both rules are reported for every gene.** Each Observation now has a component for loss of function in a tumor suppressor and one for amplification of an oncogene, even when a rule doesn't apply to the gene or the change. A rule that doesn't apply is not met (`valueBoolean` false), and its text says why: "NTRK1 isn't a tumor suppressor in OncoKB.", "OR4F5 isn't an oncogene in OncoKB.", "An inversion isn't a copy number gain.", "Copy number 1 is a loss, not a gain." When the rules don't apply, the classification text gives those reasons, for example "VUS: rules don't apply. NTRK1 isn't a tumor suppressor in OncoKB. An inversion isn't a copy number gain." (was "No rule covers this change in NTRK1."). A gene that isn't a cancer gene keeps its classification text.
-
-### Fixed
-
-- **`/predictSVOncogenicity` says why loss of function in a tumor suppressor isn't met.** "No loss of function of <transcript> found." gave no reason. The statement now gives the coordinate reason, then what VEP found, for example "The deletion lies 1,168 bases outside the coding sequence of NM_000546.6. VEP finds no loss of function." The distance is the smallest over the breakpoint intervals. The other reasons: an in-frame insertion or tandem duplication; a frameshift without NMD predicted (in the last exon, or near the end of the second-to-last exon); both inversion breakpoints in the same intron; a duplication extending beyond the transcript, which leaves a complete copy. A copy number change is named as a copy number loss or gain.
-
-## [3.0.0] - 2026-12-16
-
-### Changed
-
-- **Unreliable coding coordinates are no longer used by `/predictSVOncogenicity`.** Some transcripts on the genomics server have a wrong coding start (BCL9 NM_004326.4 on GRCh37 had 4,427,249, outside the gene, instead of 147,083,635), which could make a rule answer wrongly: a gain covering all of BCL9 was said not to cover its coding sequence. A transcript is now used only when its coding start and end each fall inside one of its exons; otherwise the rules that need it give not enough information, and the gene is VUS. About 90 cancer genes per build were affected at the time, including PTEN, NF1, SMARCB1 and SDHB on GRCh38. Major version because a classification can change (from possibly oncogenic to VUS, or a wrong "not met" to not enough information).
-- The statement for a gene without usable coordinates is now "No reliable transcript coordinates for <gene>." (was "No transcript coordinates for <gene>.").
-
-## [2.1.2] - 2026-12-16
-
-No score, evidence code, or classification changes.
-
-### Fixed
-
-- **Faster `/predictSVOncogenicity` for large SVs.** VEP is no longer called for a tumor suppressor that a deletion or duplication covers whole (with its 5 kb flanks, at every end of the breakpoint intervals), since the coordinate check settles it. Transcript coordinates are fetched only when a rule tested uses them, and genomics server lookups (gene windows, transcript coordinates) run in parallel. Classifications are unchanged: checked against 2.1.1 on 52 real SVs reaching up to 708 genes each (635 s in all before, 198 s after; a 708-gene duplication went from 296 s to 27 s). One reason can change: a tumor suppressor that a duplication contains whole, and whose transcript coordinates can't be fetched, is now VUS because the rules don't apply rather than for not enough information, since it no longer needs them.
-- A duplication containing a whole tumor suppressor now says so: "The duplication contains all of <gene>; duplicating a whole gene isn't a loss of function." (was "No loss of function of <transcript> found.").
-
-## [2.1.1] - 2026-12-16
-
-No score, evidence code, or classification changes.
-
-### Fixed
-
-- **Clearer amplification statements** from `/predictSVOncogenicity`, which clinicians read: the catalog is named in full instead of "CGI", and a missing listing says where the driver isn't listed rather than implying it isn't a driver. For example, "CGI doesn't list amplification of PRKDC in Non-Small Cell Lung Cancer." is now "Amplification of PRKDC isn't listed as a driver of Non-Small Cell Lung Cancer in the Cancer Genome Interpreter catalog." Likewise for a met rule, and for a tumor type the catalog doesn't cover.
-
-## [2.1.0] - 2026-12-16
-
-No existing score, evidence code, or classification changes.
+No existing simple-variant score, evidence code, or classification changes.
 
 ### API / output changes
 
-- **New endpoint, `GET` and `POST /predictSVOncogenicity`:** classifies a structural variant's effect on each gene it touches as Possibly oncogenic or VUS, with the reason. Input is a genome build (`GRCh37` or `GRCh38`), an optional tumor type, and VCF rows pasted unchanged (the 8 fixed columns only, with `INFO/SVTYPE` required). Returns a FHIR Bundle with one Observation per SV and gene, carrying the gene (`gene-studied`) and build (`reference-sequence-assembly`) as in the Genomics Reporting IG, one component per rule tested, and the submitted row. The rules are this project's own, built from published pieces, and not validated; see `docs/evidence-and-scoring.md`.
+- **New endpoint, `GET` and `POST /predictSVOncogenicity`:** classifies a structural variant's effect on each gene it touches as Possibly oncogenic or VUS, with the reason. Input is a genome build (`GRCh37` or `GRCh38`), an optional tumor type, and VCF rows pasted unchanged (the 8 fixed columns only, with `INFO/SVTYPE` required). Returns a FHIR Bundle with one Observation per SV and gene, carrying the gene (`gene-studied`) and build (`reference-sequence-assembly`) as in the Genomics Reporting IG, the submitted row, and one component for each of the two rules, loss of function in a tumor suppressor and amplification of an oncogene, met or not, with why in words clinicians read. The rules are this project's own, built from published pieces, and not validated; see `docs/evidence-and-scoring.md`. In particular:
+  - Genes are those the SV reaches, with 5 kb on each side; for an inversion, every gene in the inverted segment, a gene it flips whole being intact.
+  - A deletion or copy number loss containing a whole tumor suppressor is loss of function, and a duplication containing one isn't, without needing transcript coordinates or VEP.
+  - A rule that doesn't apply to the gene or the change is not met, with the reason (for example "NTRK1 isn't a tumor suppressor in OncoKB.", "An inversion isn't a copy number gain."). When loss of function isn't met, the statement gives the coordinate reason and what VEP found (for example "The deletion lies 1,168 bases outside the coding sequence of NM_000546.6. VEP finds no loss of function.").
+  - Transcript coordinates whose coding start or end falls outside the transcript's exons aren't used (some on the genomics server have been wrong); the rules that need them give not enough information.
+  - If the genomics server can't give the genes, or the transcript coordinates a rule needs, after retries, the request returns HTTP 502 rather than a prediction.
+  - Genomics server lookups run in parallel, and VEP and transcript coordinates are fetched only when a rule needs them.
 - **`GET /predictOncogenicity` now returns a FHIR Bundle** holding its one Observation, instead of the bare Observation. The Observation itself is unchanged. Callers of this GET must read `entry[0].resource`.
 - New tumor types `Colorectal Cancer` and `Hepatocellular Carcinoma`. The simple-variant rules have no mapping for them, so their scores don't change.
 - FHIR Observation components can now carry `valueCodeableConcept` and `valueBoolean` (used by the SV endpoint). A component with no interpretation now omits `interpretation`, and a CodeableConcept with no coding omits `coding`, instead of emitting empty lists.

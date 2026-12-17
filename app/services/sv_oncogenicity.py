@@ -43,8 +43,10 @@ published pieces, and not validated. Sections, in order of use:
    RefSeq for the build, else the gene's MANE transcript) and its coordinates,
    when a rule tested uses them; for tumor suppressors, VEP, except for a gene
    a deletion or duplication covers whole (with its flanks, at every end of the
-   breakpoint windows), which the coordinate check settles; then the rules.
-   Genomics server lookups run in parallel.
+   breakpoint windows), which needs neither transcript nor VEP (a whole-gene
+   deletion is a loss of function, a whole-gene duplication isn't); then the
+   rules. Genomics server lookups run in parallel; if the server can't be
+   reached after retries, the request fails rather than giving a VUS.
 7. FHIR Observation per SV x gene: classification (``possibly-oncogenic`` or
    ``vus``) with the reason as text; the gene (``gene-studied``, LOINC 48018-6,
    coded with its HGNC ID) and the build (``reference-sequence-assembly``, LOINC
@@ -757,7 +759,11 @@ def _classify_tested_rules(
     vep_note = " VEP was unavailable; coordinate checks only." if gene.vep_unavailable else ""
     outcomes: list[RuleOutcome] = []
 
-    if tests_lof and change == "DUP" and gene.contained:
+    if tests_lof and change == "DEL" and gene.contained:
+        # Losing the whole gene (a deletion, or a copy number below 2) removes its coding sequence
+        verb = "covers" if sv.sv_type == "CNV" else "removes"
+        outcomes.append(RuleOutcome(RULE_LOF, OUTCOME_MET, f"The {_sv_noun(sv)} {verb} all of {gene.symbol}."))
+    elif tests_lof and change == "DUP" and gene.contained:
         # Duplicating a whole gene leaves a copy intact: not a loss of function (as the coordinate check would find)
         outcomes.append(RuleOutcome(
             RULE_LOF, OUTCOME_NOT_MET,
@@ -1068,7 +1074,10 @@ def predict_structural_variant(
     build: GenomeBuild,
     tumor_type: TumorType | None,
 ) -> list[SvGeneResult]:
-    """One result per gene the SV touches, in genomic order. Raises GenomicsServerError if genes can't be found."""
+    """One result per gene the SV touches, in genomic order.
+
+    Raises GenomicsServerError if the genes, or the transcript coordinates a rule needs, can't be fetched.
+    """
     hits = sorted(_find_genes(sv, build), key=lambda hit: (hit.start, hit.symbol))
     roles = {hit.symbol: classify_base_gene_role(hit.symbol) for hit in hits}
 
@@ -1135,10 +1144,10 @@ def _needs_transcript(
 ) -> bool:
     """Whether a rule tested uses the gene's transcript coordinates.
 
-    The loss-of-function rule does, except for a duplication or inversion containing the whole gene. The
+    The loss-of-function rule does, except for a deletion, duplication or inversion containing the whole gene. The
     amplification rule does only when the copy number is known and at least 5; otherwise it stops before using them.
     """
-    lof_needs = tests_lof and not (change in {"DUP", "INV"} and contained)
+    lof_needs = tests_lof and not contained
     amplification_needs = (
         tests_amplification and sv.copy_number is not None and sv.copy_number >= AMPLIFICATION_MIN_COPY_NUMBER
     )
@@ -1149,11 +1158,8 @@ def _transcript_structure(hit: GeneHit, build: GenomeBuild) -> TranscriptStructu
     transcript = oncokb_transcript(hit.symbol, build) or (hit.mane_transcripts[0] if hit.mane_transcripts else None)
     if transcript is None:
         return None
-    try:
-        return get_transcript_structure(transcript, build)
-    except GenomicsServerError as exc:
-        logger.warning("Transcript coordinates unavailable for %s: %s", hit.symbol, exc)
-        return None
+    # A GenomicsServerError (the server down after retries) fails the whole request rather than becoming a VUS
+    return get_transcript_structure(transcript, build)
 
 
 def _vep_terms(

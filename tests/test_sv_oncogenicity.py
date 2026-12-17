@@ -49,7 +49,7 @@ def network(monkeypatch: pytest.MonkeyPatch):
     """Genes are those whose span intersects the queried region; VEP terms are scripted per gene."""
     state = {
         "find_calls": [], "structure_calls": [], "vep_lines": [], "vep_terms": {},
-        "vep_error": None, "find_error": None,
+        "vep_error": None, "find_error": None, "structure_error": None,
     }
 
     def fake_find_genes(chromosome, start, end, build):
@@ -62,6 +62,8 @@ def network(monkeypatch: pytest.MonkeyPatch):
 
     def fake_structure(transcript, build):
         state["structure_calls"].append(transcript.split(".")[0])
+        if state["structure_error"]:
+            raise state["structure_error"]
         for _, _, tx in GENES.values():
             if tx is not None and tx.transcript.split(".")[0] == transcript.split(".")[0]:
                 return tx
@@ -257,6 +259,14 @@ def test_genomics_server_failure_returns_502(network) -> None:
     network["find_error"] = GenomicsServerError("/utilities/find-the-gene: HTTP 503 after 3 attempts")
     response = _get("chr5 1500 . T <DEL> . PASS SVTYPE=DEL;END=3100")
     assert response.status_code == 502
+
+
+def test_transcript_coordinates_unavailable_returns_502_not_a_vus(network) -> None:
+    # A server outage while fetching a transcript fails the request, so it is never stored as a prediction
+    network["structure_error"] = GenomicsServerError("/utilities/get-feature-coordinates: HTTP 503 after 3 attempts")
+    response = _get("chr5 1500 . T <DEL> . PASS SVTYPE=DEL;END=3100")
+    assert response.status_code == 502
+    assert "Genomics server unavailable" in response.json()["detail"]
 
 
 def test_vcf_coordinates_are_converted_to_zero_based_for_a_deletion(network) -> None:
@@ -468,7 +478,7 @@ def test_transcript_falls_back_to_mane_when_oncokb_has_no_refseq(monkeypatch) ->
     assert requested == ["NM_002012.4"]
 
 
-# --- Lookups skipped when a rule doesn't need them (2.1.2); classifications as before ---------------------------
+# --- Lookups skipped when a rule doesn't need them --------------------------------------------------------------
 
 
 def test_duplication_containing_whole_tsg_is_not_lof_without_vep_or_transcript(network) -> None:
@@ -495,11 +505,27 @@ def test_imprecise_duplication_that_may_not_contain_tsg_still_uses_vep(network) 
     assert any(" PTEN " in f" {line} " for line in network["vep_lines"])
 
 
-def test_deletion_containing_whole_tsg_is_lof_without_vep(network) -> None:
+def test_deletion_containing_whole_tsg_is_lof_without_vep_or_transcript(network) -> None:
     obs = _by_gene(_observations(_get("chr10 40000 . N <DEL> . PASS SVTYPE=DEL;END=70000")))["PTEN"]
     assert _classification(obs)[0] == "possibly-oncogenic"
     assert _rule(obs, LOF_RULE) is True
+    assert _component(obs, LOF_RULE)["interpretation"][0]["text"] == "The deletion removes all of PTEN."
     assert network["vep_lines"] == []
+    assert "NM_000314" not in network["structure_calls"]
+
+
+def test_whole_gene_deletion_needs_no_transcript_coordinates(network) -> None:
+    # Even with the genomics server down for transcripts (e.g. BRCA2 in a 25 Mb deletion), the gene is lost
+    network["structure_error"] = GenomicsServerError("/utilities/get-feature-coordinates: HTTP 503 after 3 attempts")
+    obs = _by_gene(_observations(_get("chr10 40000 . N <DEL> . PASS SVTYPE=DEL;END=70000")))["PTEN"]
+    assert _rule(obs, LOF_RULE) is True
+
+
+def test_copy_number_loss_containing_whole_tsg_is_lof(network) -> None:
+    obs = _by_gene(_observations(_get("chr10 40000 . N <CNV> . PASS SVTYPE=CNV;END=70000;CN=1")))["PTEN"]
+    assert _rule(obs, LOF_RULE) is True
+    assert _component(obs, LOF_RULE)["interpretation"][0]["text"] == "The copy number loss covers all of PTEN."
+    assert "NM_000314" not in network["structure_calls"]
 
 
 def test_gain_without_copy_number_fetches_no_oncogene_transcript(network) -> None:
@@ -509,7 +535,7 @@ def test_gain_without_copy_number_fetches_no_oncogene_transcript(network) -> Non
     assert "NM_004448" not in network["structure_calls"]
 
 
-# --- Unreliable coding coordinates from the genomics server (3.0.0) -------------------------------------------
+# --- Unreliable coding coordinates from the genomics server ---------------------------------------------------
 
 
 def _bcl9_record(cds_start: int) -> dict:
@@ -553,7 +579,7 @@ def test_gene_without_reliable_coordinates_is_vus_not_enough_information(network
     assert "No reliable transcript coordinates for ERBB2." in reason
 
 
-# --- Why loss of function wasn't found (3.0.1) ------------------------------------------------------------------
+# --- Why loss of function wasn't found ------------------------------------------------------------------------
 # APC_TX coding parts: 1050-1100, 2000-2200, 3000-3300, 4000-4200; exons end at 4500.
 
 
@@ -601,7 +627,7 @@ def test_not_met_loss_of_function_notes_vep_unavailable(network) -> None:
     assert text.endswith("outside the coding sequence of NM_000038.6. VEP was unavailable; coordinate checks only.")
 
 
-# --- Genes an inversion flips whole (3.1.0) ---------------------------------------------------------------------
+# --- Genes an inversion flips whole ---------------------------------------------------------------------------
 
 
 def test_oncogene_inside_an_inversion_is_vus_intact(network) -> None:
