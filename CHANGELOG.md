@@ -12,6 +12,16 @@ A version is released when a piece of work is complete and tested; its number is
 
 The running version is reported by `GET /health` and in each FHIR Observation's `method.coding[0].version`.
 
+## [Unreleased]
+
+### Changed
+
+- **VEP requests wait longer and are retried less:** a 60-second timeout (was 30) and one retry (was 3) by default (`VEP_MAX_RETRIES`). An uncached VEP request with the plugins takes 12–23 s and longer when Ensembl is busy, so 30 seconds cut requests off and the retries multiplied the wait: a prediction could take several minutes before failing. Applies to simple variants and to the SV endpoint's VEP calls. No score changes.
+
+### Fixed
+
+- **`/predictSVOncogenicity` no longer fails when the genomics server doesn't have one gene's transcript.** In 3.0.0, the server's refusal (HTTP 400) for one transcript failed the whole request with HTTP 502, for example any SV reaching VEGFA on GRCh37 (NM_001171623). That gene is again VUS for not enough information ("No reliable transcript coordinates for VEGFA."), and the other genes are classified. Only a server that can't be reached after retries fails the request.
+
 ## [3.0.0] - 2026-12-17
 
 No existing simple-variant score, evidence code, or classification changes.

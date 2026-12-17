@@ -367,6 +367,10 @@ class GenomicsServerError(Exception):
     """The genomics server could not answer after retries."""
 
 
+class GenomicsServerRefusal(GenomicsServerError):
+    """The genomics server answered, but refused the request (e.g. HTTP 400 for a transcript it doesn't have)."""
+
+
 @dataclass(frozen=True, slots=True)
 class GeneHit:
     symbol: str
@@ -412,7 +416,7 @@ def _get_json(path: str, params: dict[str, str]):
                 except ValueError:
                     raise GenomicsServerError(f"{path}: invalid JSON response") from None
             if response.status_code not in RETRYABLE_STATUS_CODES:
-                raise GenomicsServerError(f"{path}: HTTP {response.status_code}")
+                raise GenomicsServerRefusal(f"{path}: HTTP {response.status_code}")
             last_problem = f"HTTP {response.status_code}"
         if attempt < len(GENOMICS_SERVER_RETRY_DELAYS_SECONDS):
             time.sleep(GENOMICS_SERVER_RETRY_DELAYS_SECONDS[attempt])
@@ -1161,8 +1165,13 @@ def _transcript_structure(hit: GeneHit, build: GenomeBuild) -> TranscriptStructu
     transcript = oncokb_transcript(hit.symbol, build) or (hit.mane_transcripts[0] if hit.mane_transcripts else None)
     if transcript is None:
         return None
-    # A GenomicsServerError (the server down after retries) fails the whole request rather than becoming a VUS
-    return get_transcript_structure(transcript, build)
+    try:
+        return get_transcript_structure(transcript, build)
+    except GenomicsServerRefusal as exc:
+        # The server doesn't have the transcript (e.g. VEGFA NM_001171623 on GRCh37): no coordinates for this gene.
+        # Any other GenomicsServerError (the server unavailable after retries) fails the whole request.
+        logger.warning("Transcript coordinates unavailable for %s: %s", hit.symbol, exc)
+        return None
 
 
 def _vep_terms(

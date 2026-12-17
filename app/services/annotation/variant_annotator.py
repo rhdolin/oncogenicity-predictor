@@ -29,7 +29,9 @@ from ...models.normalized_variant import NormalizedVariant
 
 
 VEP_HGVS_URL = "https://rest.ensembl.org/vep/human/hgvs"
-VEP_TIMEOUT_SECONDS = 30.0
+# A first (uncached) VEP request with the plugins takes 12-23 s, longer when Ensembl is busy: allow it time
+# rather than cutting it off and retrying
+VEP_TIMEOUT_SECONDS = 60.0
 VEP_MAIN_PARAMS = {
     "content-type": "application/json",
     # The CADD plugin is enabled with CADD=1 ("true" does not enable it). Its
@@ -102,7 +104,8 @@ def _get_vep_max_retries() -> int:
     configured_retries = os.getenv("VEP_MAX_RETRIES")
     if configured_retries is not None:
         return max(int(configured_retries), 0)
-    return 3
+    # One retry: each one can wait a full timeout, and the MTB app retries a failed prediction too
+    return 1
 
 
 def _get_vep_retry_delay_seconds() -> float:

@@ -274,6 +274,14 @@ def test_genomics_server_failure_returns_502(network) -> None:
     assert response.status_code == 502
 
 
+def test_transcript_the_server_does_not_have_is_no_coordinates_not_a_failure(network) -> None:
+    # The genomics server answers HTTP 400 for a transcript it doesn't have; only that gene lacks coordinates
+    network["structure_error"] = sv.GenomicsServerRefusal("/utilities/get-feature-coordinates: HTTP 400")
+    obs = _by_gene(_observations(_get("chr5 1500 . T <DEL> . PASS SVTYPE=DEL;END=3100")))["APC"]
+    assert _rule(obs, LOF_RULE) == "unknown"
+    assert "No reliable transcript coordinates for APC" in _component(obs, LOF_RULE)["dataAbsentReason"]["text"]
+
+
 def test_transcript_coordinates_unavailable_returns_502_not_a_vus(network) -> None:
     # A server outage while fetching a transcript fails the request, so it is never stored as a prediction
     network["structure_error"] = GenomicsServerError("/utilities/get-feature-coordinates: HTTP 503 after 3 attempts")
