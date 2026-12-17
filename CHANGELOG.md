@@ -4,7 +4,7 @@ All notable changes to the oncogenicity predictor, newest first. The format foll
 
 Versions follow semantic versioning keyed to scoring behaviour:
 
-- **major**: any change that can alter a score, evidence code, or classification
+- **major**: any change that can alter a score, evidence code, or classification, or a change that breaks existing API clients
 - **minor**: output or API additions that change no score, and curated-data refreshes
 - **patch**: fixes with no intended scoring change, and documentation
 
@@ -25,7 +25,7 @@ No existing simple-variant score, evidence code, or classification changes.
   - Transcript coordinates whose coding start or end falls outside the transcript's exons aren't used (some on the genomics server have been wrong); the rules that need them give not enough information.
   - If the genomics server can't give the genes, or the transcript coordinates a rule needs, after retries, the request returns HTTP 502 rather than a prediction.
   - Genomics server lookups run in parallel, and VEP and transcript coordinates are fetched only when a rule needs them.
-- **`GET /predictOncogenicity` now returns a FHIR Bundle** holding its one Observation, instead of the bare Observation. The Observation itself is unchanged. Callers of this GET must read `entry[0].resource`.
+- **Breaking: `GET /predictOncogenicity` now returns a FHIR Bundle** holding its one Observation, instead of the bare Observation. The Observation itself is unchanged. Callers of this GET must read `entry[0].resource`.
 - New tumor types `Colorectal Cancer` and `Hepatocellular Carcinoma`. The simple-variant rules have no mapping for them, so their scores don't change.
 - FHIR Observation components can now carry `valueCodeableConcept` and `valueBoolean` (used by the SV endpoint). A component with no interpretation now omits `interpretation`, and a CodeableConcept with no coding omits `coding`, instead of emitting empty lists.
 

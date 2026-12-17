@@ -2,7 +2,8 @@
 
 Semantic versioning keyed to scoring behaviour (docs/v2-design.md section 4):
 
-- major: any code change that can alter a score, evidence code, or classification
+- major: any code change that can alter a score, evidence code, or classification,
+  or a change that breaks existing API clients
 - minor: output/API additions that change no score, and curated data refreshes
 - patch: fixes with no intended scoring change, and docs
 
