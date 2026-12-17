@@ -571,7 +571,7 @@ The final client-facing result does not embed `AnnotatedVariant` or `NormalizedV
 
 ## Structural Variant Rules
 
-`GET` and `POST /predictSVOncogenicity` classify a structural variant's effect on each gene it touches, separately from the scoring above. The rules are this project's own, built from published pieces (Horak 2022 OVS1, Abou Tayoun 2018 PVS1, Riggs 2020, CGI, PCGR thresholds), and are not validated. Coordinates are 0-based, half-open; the transcript is the gene's OncoKB RefSeq transcript for the build, else its MANE transcript.
+`GET` and `POST /predictSVOncogenicity` classify a structural variant's effect on each gene it touches, separately from the scoring above. The rules are this project's own, built from published pieces ([Horak 2022](https://pubmed.ncbi.nlm.nih.gov/35101336/) OVS1, [Abou Tayoun 2018](https://pubmed.ncbi.nlm.nih.gov/30192042/) PVS1, [Riggs 2020](https://pubmed.ncbi.nlm.nih.gov/31690835/), [CGI](https://www.cancergenomeinterpreter.org/2021/genes), [PCGR thresholds](https://sigven.github.io/pcgr/articles/running.html#somatic-copy-number-variant-class-thresholds)), and are not validated. Coordinates are 0-based, half-open; the transcript is the gene's OncoKB RefSeq transcript for the build, else its MANE transcript.
 
 1. **Possibly oncogenic: loss of function in a tumor suppressor** (OncoKB TSG or ONCOGENE_AND_TSG), when any holds:
    - VEP gives a loss-of-function term on the transcript: transcript_ablation, feature_truncation (only with coding_sequence_variant), feature_ablation, exon_loss_variant, stop_gained, frameshift_variant, splice_acceptor_variant, splice_donor_variant, start_lost;

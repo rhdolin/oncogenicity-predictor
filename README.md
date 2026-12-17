@@ -35,7 +35,7 @@ Normalization failures are different: if a variant is rejected, cannot be transl
 
 ## Structural Variants
 
-`GET /predictSVOncogenicity` (one SV) and `POST /predictSVOncogenicity` (several SVs) classify a structural variant's effect on each gene it touches as **Possibly oncogenic** or **VUS**, with the reason. These labels and rules are this project's own, built from published pieces (Horak 2022 OVS1, Abou Tayoun 2018 PVS1, Riggs 2020, CGI, PCGR thresholds), and are not validated. The rules are in [docs/evidence-and-scoring.md](docs/evidence-and-scoring.md#structural-variant-rules).
+`GET /predictSVOncogenicity` (one SV) and `POST /predictSVOncogenicity` (several SVs) classify a structural variant's effect on each gene it touches as **Possibly oncogenic** or **VUS**, with the reason. These labels and rules are this project's own, built from published pieces ([Horak 2022](https://pubmed.ncbi.nlm.nih.gov/35101336/) OVS1, [Abou Tayoun 2018](https://pubmed.ncbi.nlm.nih.gov/30192042/) PVS1, [Riggs 2020](https://pubmed.ncbi.nlm.nih.gov/31690835/), [CGI](https://www.cancergenomeinterpreter.org/2021/genes), [PCGR thresholds](https://sigven.github.io/pcgr/articles/running.html#somatic-copy-number-variant-class-thresholds)), and are not validated. The rules are in [docs/evidence-and-scoring.md](docs/evidence-and-scoring.md#structural-variant-rules).
 
 - **GET parameters:** `build` (`GRCh37` or `GRCh38`), `vcf` (one VCF row), optional `tumorType` (needed for the amplification rule).
 - **POST body:** `{"build": "GRCh38", "tumorType": "Colorectal Cancer", "vcf": ["<row>", ...]}`.
