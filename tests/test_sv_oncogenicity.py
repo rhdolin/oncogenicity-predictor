@@ -670,3 +670,32 @@ def test_tsg_inside_an_inversion_reports_both_rules(network) -> None:
 def test_copy_number_loss_of_an_oncogene_is_not_a_gain(network) -> None:
     obs = _by_gene(_observations(_get("chr17 9000 . G <CNV> . PASS SVTYPE=CNV;END=13000;CN=1")))["ERBB2"]
     assert _component(obs, AMPLIFICATION_RULE)["interpretation"][0]["text"] == "Copy number 1 is a loss, not a gain."
+
+
+# --- Genomics server retries --------------------------------------------------------------------------------
+
+
+def test_busy_genomics_server_is_retried_with_longer_waits(monkeypatch) -> None:
+    statuses = [503, 503, 200]
+    sleeps: list[float] = []
+
+    class Response:
+        def __init__(self, status_code):
+            self.status_code = status_code
+
+        def json(self):
+            return {"ok": True}
+
+    monkeypatch.setattr(sv.httpx, "get", lambda url, params, timeout: Response(statuses.pop(0)))
+    monkeypatch.setattr(sv.time, "sleep", sleeps.append)
+    assert sv._get_json("/utilities/get-feature-coordinates", {}) == {"ok": True}
+    assert sleeps == [2.0, 5.0]
+
+
+def test_genomics_server_still_busy_after_retries_raises(monkeypatch) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(sv.httpx, "get", lambda url, params, timeout: type("R", (), {"status_code": 503})())
+    monkeypatch.setattr(sv.time, "sleep", sleeps.append)
+    with pytest.raises(GenomicsServerError, match="HTTP 503 after 4 attempts"):
+        sv._get_json("/utilities/get-feature-coordinates", {})
+    assert sleeps == [2.0, 5.0, 10.0]

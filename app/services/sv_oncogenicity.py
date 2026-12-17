@@ -356,8 +356,8 @@ def oncokb_transcript(gene: str, build: GenomeBuild) -> str | None:
 
 DEFAULT_GENOMICS_SERVER_URL = "https://fhir-gen-ops.herokuapp.com"
 GENOMICS_SERVER_TIMEOUT_SECONDS = 40.0
-GENOMICS_SERVER_MAX_RETRIES = 2
-GENOMICS_SERVER_RETRY_DELAY_SECONDS = 1.0
+# Waits before each retry: a busy genomics server (one Heroku dyno, also serving the MTB app) needs time to catch up
+GENOMICS_SERVER_RETRY_DELAYS_SECONDS = (2.0, 5.0, 10.0)
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 # A single find-the-gene call over a chromosome arm times out at Heroku's 30-second limit.
 FIND_THE_GENE_MAX_WINDOW = 10_000_000
@@ -400,7 +400,7 @@ def _base_url() -> str:
 def _get_json(path: str, params: dict[str, str]):
     url = f"{_base_url()}{path}"
     last_problem = "no attempts made"
-    for attempt in range(GENOMICS_SERVER_MAX_RETRIES + 1):
+    for attempt in range(len(GENOMICS_SERVER_RETRY_DELAYS_SECONDS) + 1):
         try:
             response = httpx.get(url, params=params, timeout=GENOMICS_SERVER_TIMEOUT_SECONDS)
         except httpx.HTTPError as exc:
@@ -414,9 +414,10 @@ def _get_json(path: str, params: dict[str, str]):
             if response.status_code not in RETRYABLE_STATUS_CODES:
                 raise GenomicsServerError(f"{path}: HTTP {response.status_code}")
             last_problem = f"HTTP {response.status_code}"
-        if attempt < GENOMICS_SERVER_MAX_RETRIES:
-            time.sleep(GENOMICS_SERVER_RETRY_DELAY_SECONDS * (attempt + 1))
-    raise GenomicsServerError(f"{path}: {last_problem} after {GENOMICS_SERVER_MAX_RETRIES + 1} attempts")
+        if attempt < len(GENOMICS_SERVER_RETRY_DELAYS_SECONDS):
+            time.sleep(GENOMICS_SERVER_RETRY_DELAYS_SECONDS[attempt])
+    attempts = len(GENOMICS_SERVER_RETRY_DELAYS_SECONDS) + 1
+    raise GenomicsServerError(f"{path}: {last_problem} after {attempts} attempts")
 
 
 def _build_key(build: GenomeBuild) -> str:
@@ -1064,7 +1065,7 @@ def _amplification(
 
 GENE_FLANK = 5_000
 # Genomics server requests made at once (find-the-gene windows, transcript coordinates)
-PARALLEL_REQUESTS = 8
+PARALLEL_REQUESTS = 4  # kept low: more at once can overload the genomics server while the MTB app also uses it
 CANCER_GENE_ROLES = {GENE_ROLE_ONCOGENE, GENE_ROLE_TSG, GENE_ROLE_BOTH}
 TSG_ROLES = {GENE_ROLE_TSG, GENE_ROLE_BOTH}
 
