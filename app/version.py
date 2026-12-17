@@ -15,5 +15,5 @@ it to the new number in the commit that is tagged.
 
 ALGORITHM_NAME = "OncogenicityPredictor"
 ALGORITHM_CODE = "oncogenicity-predictor"
-ALGORITHM_VERSION = "2.0.0"
+ALGORITHM_VERSION = "3.0.0"
 REPOSITORY_URL = "https://github.com/rhdolin/oncogenicity-predictor"

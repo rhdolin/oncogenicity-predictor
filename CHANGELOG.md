@@ -12,7 +12,7 @@ A version is released when a piece of work is complete and tested; its number is
 
 The running version is reported by `GET /health` and in each FHIR Observation's `method.coding[0].version`.
 
-## [Unreleased]
+## [3.0.0] - 2026-12-17
 
 No existing simple-variant score, evidence code, or classification changes.
 
