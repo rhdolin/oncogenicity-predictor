@@ -148,10 +148,23 @@ def test_erbb2_amplification_in_colorectal_cancer_is_possibly_oncogenic(network)
     obs = _by_gene(_observations(_get(row, "Colorectal Cancer")))["ERBB2"]
     assert _classification(obs)[0] == "possibly-oncogenic"
     assert _rule(obs, AMPLIFICATION_RULE) is True
+    assert _component(obs, AMPLIFICATION_RULE)["interpretation"][0]["text"] == (
+        "The gain includes all of ERBB2's coding sequence (NM_004448.4), at copy number 8, and amplification of ERBB2 "
+        "is listed as a driver of Colorectal Cancer in the Cancer Genome Interpreter catalog."
+    )
     assert _rule(obs, LOF_RULE) is False
     assert _component(obs, LOF_RULE)["interpretation"][0]["text"] == "ERBB2 isn't a tumor suppressor in OncoKB."
     assert {"url": "https://oncogenicity-predictor.example/fhir/StructureDefinition/tumor-type",
             "valueString": "Colorectal Cancer"} in obs["extension"]
+
+
+def test_gain_of_part_of_the_coding_sequence_is_not_amplification(network) -> None:
+    row = "chr17 10500 . G <CNV> . PASS SVTYPE=CNV;END=13000;CN=8"
+    obs = _by_gene(_observations(_get(row, "Colorectal Cancer")))["ERBB2"]
+    assert _rule(obs, AMPLIFICATION_RULE) is False
+    assert _component(obs, AMPLIFICATION_RULE)["interpretation"][0]["text"] == (
+        "The gain doesn't include all of ERBB2's coding sequence (NM_004448.4)."
+    )
 
 
 def test_erbb2_amplification_without_tumor_type_is_vus_not_enough_information(network) -> None:
@@ -524,7 +537,7 @@ def test_whole_gene_deletion_needs_no_transcript_coordinates(network) -> None:
 def test_copy_number_loss_containing_whole_tsg_is_lof(network) -> None:
     obs = _by_gene(_observations(_get("chr10 40000 . N <CNV> . PASS SVTYPE=CNV;END=70000;CN=1")))["PTEN"]
     assert _rule(obs, LOF_RULE) is True
-    assert _component(obs, LOF_RULE)["interpretation"][0]["text"] == "The copy number loss covers all of PTEN."
+    assert _component(obs, LOF_RULE)["interpretation"][0]["text"] == "The copy number loss includes all of PTEN."
     assert "NM_000314" not in network["structure_calls"]
 
 

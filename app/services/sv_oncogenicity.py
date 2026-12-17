@@ -762,7 +762,7 @@ def _classify_tested_rules(
 
     if tests_lof and change == "DEL" and gene.contained:
         # Losing the whole gene (a deletion, or a copy number below 2) removes its coding sequence
-        verb = "covers" if sv.sv_type == "CNV" else "removes"
+        verb = "includes" if sv.sv_type == "CNV" else "removes"
         outcomes.append(RuleOutcome(RULE_LOF, OUTCOME_MET, f"The {_sv_noun(sv)} {verb} all of {gene.symbol}."))
     elif tests_lof and change == "DUP" and gene.contained:
         # Duplicating a whole gene leaves a copy intact: not a loss of function (as the coordinate check would find)
@@ -1034,15 +1034,17 @@ def _amplification(
     if sv.copy_number < AMPLIFICATION_MIN_COPY_NUMBER:
         return _NOT_FIRED, f"Copy number {sv.copy_number:g} is below 5."
 
+    coding = f"{symbol}'s coding sequence ({tx.transcript})"
+
     def covers(start: int, end: int) -> bool:
         return start <= tx.cds_start and tx.cds_end <= end
 
     if not covers(sv.start, sv.end):
         if any(covers(start, end) for start, end in _breakpoint_corners(sv)):
-            return _UNCERTAIN, f"imprecise breakpoints leave it unclear whether the gain covers {tx.transcript}"
-        return _NOT_FIRED, f"The gain doesn't cover the whole coding sequence of {tx.transcript}."
+            return _UNCERTAIN, f"imprecise breakpoints leave it unclear whether the gain includes all of {coding}"
+        return _NOT_FIRED, f"The gain doesn't include all of {coding}."
     if any(not covers(start, end) for start, end in _breakpoint_corners(sv)):
-        return _UNCERTAIN, f"imprecise breakpoints leave it unclear whether the gain covers {tx.transcript}"
+        return _UNCERTAIN, f"imprecise breakpoints leave it unclear whether the gain includes all of {coding}"
 
     if tumor_type is None:
         return _MISSING, "no tumor type was given for the amplification"
@@ -1050,8 +1052,8 @@ def _amplification(
         return _MISSING, f"the Cancer Genome Interpreter catalog doesn't cover {tumor_type}"
     if cgi_lists_amplification(symbol, tumor_codes):
         return _FIRED, (
-            f"Copy number {sv.copy_number:g} covers {tx.transcript}, and amplification of {symbol} is listed as a "
-            f"driver of {tumor_type} in the Cancer Genome Interpreter catalog."
+            f"The gain includes all of {coding}, at copy number {sv.copy_number:g}, and amplification of {symbol} is "
+            f"listed as a driver of {tumor_type} in the Cancer Genome Interpreter catalog."
         )
     # Clinicians read these statements: name the catalog in full, and say where the driver isn't listed rather than
     # that it isn't a driver (the catalog is a 2017 download)
