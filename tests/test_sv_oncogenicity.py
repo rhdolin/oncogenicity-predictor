@@ -48,7 +48,8 @@ GENES = {
 def network(monkeypatch: pytest.MonkeyPatch):
     """Genes are those whose span intersects the queried region; VEP terms are scripted per gene."""
     state = {
-        "find_calls": [], "structure_calls": [], "vep_lines": [], "vep_terms": {}, "vep_error": None, "find_error": None,
+        "find_calls": [], "structure_calls": [], "vep_lines": [], "vep_terms": {},
+        "vep_error": None, "find_error": None,
     }
 
     def fake_find_genes(chromosome, start, end, build):
@@ -164,7 +165,8 @@ def test_ntrk1_gain_in_nsclc_is_vus_because_cgi_does_not_list_it(network) -> Non
     obs = _by_gene(_observations(_get(row, "Non-Small Cell Lung Cancer")))["NTRK1"]
     code, text = _classification(obs)
     assert code == "vus"
-    assert "rules don't apply" in text and "Amplification of NTRK1 isn't listed as a driver of Non-Small Cell Lung Cancer" in text
+    assert "rules don't apply" in text
+    assert "Amplification of NTRK1 isn't listed as a driver of Non-Small Cell Lung Cancer" in text
 
 
 def test_three_prime_utr_only_deletion_of_tsg_is_vus(network) -> None:
@@ -187,9 +189,9 @@ def test_inversion_with_one_breakpoint_in_intron_and_one_outside_gene_is_possibl
     assert "one breakpoint between the start and stop codons" in text
 
 
-def test_inversion_queries_genes_only_around_each_breakpoint(network) -> None:
+def test_inversion_queries_genes_over_the_whole_inverted_segment(network) -> None:
     _get("chr5 1500 . T <INV> . PASS SVTYPE=INV;END=60000000")
-    assert network["find_calls"] == [("5", 0, 6500, "GRCh38"), ("5", 59995000, 60005000, "GRCh38")]
+    assert network["find_calls"] == [("5", 0, 60005000, "GRCh38")]
 
 
 def test_non_cancer_gene_is_vus_not_a_cancer_gene(network) -> None:
@@ -536,4 +538,82 @@ def test_gene_without_reliable_coordinates_is_vus_not_enough_information(network
     obs = _by_gene(_observations(_get(row, "Colorectal Cancer")))["ERBB2"]
     code, text = _classification(obs)
     assert code == "vus" and "not enough information" in text
-    assert "No reliable transcript coordinates for ERBB2." in _component(obs, AMPLIFICATION_RULE)["dataAbsentReason"]["text"]
+    reason = _component(obs, AMPLIFICATION_RULE)["dataAbsentReason"]["text"]
+    assert "No reliable transcript coordinates for ERBB2." in reason
+
+
+# --- Why loss of function wasn't found (3.0.1) ------------------------------------------------------------------
+# APC_TX coding parts: 1050-1100, 2000-2200, 3000-3300, 4000-4200; exons end at 4500.
+
+
+def _lof_text(row: str) -> str:
+    obs = _by_gene(_observations(_get(row)))["APC"]
+    assert _rule(obs, LOF_RULE) is False
+    return _component(obs, LOF_RULE)["interpretation"][0]["text"]
+
+
+@pytest.mark.parametrize("row, expected", [
+    ("chr5 4300 . T <DEL> . PASS SVTYPE=DEL;END=4500",
+     "The deletion lies 100 bases outside the coding sequence of NM_000038.6. VEP finds no loss of function."),
+    ("chr5 4300 . T <CNV> . PASS SVTYPE=CNV;END=4500;CN=1",
+     "The copy number loss lies 100 bases outside the coding sequence of NM_000038.6."),
+    ("chr5 4300 . T <DEL> . PASS SVTYPE=DEL;END=4500;CIPOS=-50,0",
+     "The deletion lies 50 bases outside the coding sequence of NM_000038.6."),
+    ("chr5 4200 . T <DEL> . PASS SVTYPE=DEL;END=4500",
+     "The deletion borders the coding sequence of NM_000038.6 without reaching it."),
+    ("chr5 1200 . T <INV> . PASS SVTYPE=INV;END=1800",
+     "Both breakpoints of the inversion are in the same intron of NM_000038.6, so no coding sequence is inverted."),
+    ("chr5 4300 . T <INV> . PASS SVTYPE=INV;END=4400",
+     "The inversion lies 100 bases outside the coding sequence of NM_000038.6."),
+    ("chr5 1500 . T <INS> . PASS SVTYPE=INS;SVLEN=7",
+     "The insertion lies 400 bases outside the coding sequence of NM_000038.6."),
+    ("chr5 2100 . T <INS> . PASS SVTYPE=INS;SVLEN=6",
+     "The 6-base insertion keeps the frame of NM_000038.6."),
+    ("chr5 4100 . T <INS> . PASS SVTYPE=INS;SVLEN=7",
+     "The 7-base insertion shifts the frame of NM_000038.6, but NMD isn't predicted (it's in the last exon"),
+    ("chr5 1200 . T <DUP> . PASS SVTYPE=DUP;END=1800",
+     "The duplication lies 100 bases outside the coding sequence of NM_000038.6."),
+    ("chr5 2500 . T <DUP> . PASS SVTYPE=DUP;END=3500",
+     "The tandem duplication adds 300 coding bases to NM_000038.6, keeping the frame."),
+    ("chr5 3900 . T <DUP> . PASS SVTYPE=DUP;END=4100",
+     "The tandem duplication adds 100 coding bases to NM_000038.6, shifting the frame, but NMD isn't predicted"),
+    ("chr5 4100 . T <DUP> . PASS SVTYPE=DUP;END=5000",
+     "The duplication extends beyond NM_000038.6, so a complete copy of the transcript remains."),
+])
+def test_not_met_loss_of_function_says_why(network, row: str, expected: str) -> None:
+    assert expected in _lof_text(row)
+
+
+def test_not_met_loss_of_function_notes_vep_unavailable(network) -> None:
+    network["vep_error"] = sv.VepRegionError("down")
+    text = _lof_text("chr5 4300 . T <DEL> . PASS SVTYPE=DEL;END=4500")
+    assert text.endswith("outside the coding sequence of NM_000038.6. VEP was unavailable; coordinate checks only.")
+
+
+# --- Genes an inversion flips whole (3.1.0) ---------------------------------------------------------------------
+
+
+def test_oncogene_inside_an_inversion_is_vus_intact(network) -> None:
+    obs = _by_gene(_observations(_get("chr1 5000 . T <INV> . PASS SVTYPE=INV;END=40000")))["NTRK1"]
+    code, text = _classification(obs)
+    assert code == "vus" and "rules don't apply" in text
+    assert "The inversion contains all of NTRK1 without breaking it, so the gene is intact." in text
+    assert _rule(obs, LOF_RULE) is None and _rule(obs, AMPLIFICATION_RULE) is None
+    assert "NM_002529" not in network["structure_calls"]
+
+
+def test_tsg_inside_an_inversion_is_not_lof_without_vep_or_transcript(network) -> None:
+    obs = _by_gene(_observations(_get("chr10 40000 . N <INV> . PASS SVTYPE=INV;END=70000")))["PTEN"]
+    code, text = _classification(obs)
+    assert code == "vus" and "rules don't apply" in text
+    assert _rule(obs, LOF_RULE) is False
+    assert "without breaking it, so the gene is intact" in _component(obs, LOF_RULE)["interpretation"][0]["text"]
+    assert network["vep_lines"] == []
+    assert "NM_000314" not in network["structure_calls"]
+
+
+def test_tsg_an_imprecise_inversion_may_break_is_still_assessed(network) -> None:
+    # Contains PTEN with its flanks at the reported breakpoints, but not at the far end of the start's interval
+    obs = _by_gene(_observations(_get("chr10 44000 . N <INV> . PASS SVTYPE=INV;END=70000;CIPOS=0,2000")))["PTEN"]
+    assert "without breaking it" not in _classification(obs)[1]
+    assert "NM_000314" in network["structure_calls"]

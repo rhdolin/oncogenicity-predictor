@@ -10,6 +10,18 @@ Versions follow semantic versioning keyed to scoring behaviour:
 
 The running version is reported by `GET /health` and in each FHIR Observation's `method.coding[0].version`.
 
+## [3.1.0] - 2026-12-16
+
+No score, evidence code, or classification changes for the genes reported before.
+
+### Added
+
+- **Genes an inversion flips whole are reported.** `/predictSVOncogenicity` looked for an inversion's genes only within 5 kb of each breakpoint, so a gene inside the inverted segment got no Observation and a client could only say it wasn't assessed. The whole segment is now searched, and a gene it contains, with 5 kb on each side at every end of the breakpoint intervals, is VUS because the rules don't apply: "The inversion contains all of NTRK1 without breaking it, so the gene is intact." For a tumor suppressor this is the loss-of-function rule's outcome (not met). Such genes need no transcript coordinates or VEP. Like a large deletion or duplication, a large inversion can now return many genes.
+
+### Fixed
+
+- **`/predictSVOncogenicity` says why loss of function in a tumor suppressor isn't met.** "No loss of function of <transcript> found." gave no reason. The statement now gives the coordinate reason, then what VEP found, for example "The deletion lies 1,168 bases outside the coding sequence of NM_000546.6. VEP finds no loss of function." The distance is the smallest over the breakpoint intervals. The other reasons: an in-frame insertion or tandem duplication; a frameshift without NMD predicted (in the last exon, or near the end of the second-to-last exon); both inversion breakpoints in the same intron; a duplication extending beyond the transcript, which leaves a complete copy. A copy number change is named as a copy number loss or gain.
+
 ## [3.0.0] - 2026-12-16
 
 ### Changed

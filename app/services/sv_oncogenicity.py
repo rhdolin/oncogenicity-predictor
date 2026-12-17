@@ -36,8 +36,9 @@ published pieces, and not validated. Sections, in order of use:
    3. VUS otherwise: not a cancer gene; rules don't apply; not enough information.
    Without the sequence, the new stop codon after a frameshift is approximated
    by the frameshift's position when predicting NMD.
-6. Pipeline for one SV: genes from ``find-the-gene`` on the SV +/- 5 kb (for an
-   inversion, each breakpoint +/- 5 kb); each gene's OncoKB role (a non-cancer
+6. Pipeline for one SV: genes from ``find-the-gene`` on the SV +/- 5 kb (an
+   inversion's genes include those it flips whole, which are intact: VUS, with
+   no transcript or VEP lookups); each gene's OncoKB role (a non-cancer
    gene is VUS with no further calls); for cancer genes, the transcript (OncoKB
    RefSeq for the build, else the gene's MANE transcript) and its coordinates,
    when a rule tested uses them; for tumor suppressors, VEP, except for a gene
@@ -628,8 +629,8 @@ class GeneContext:
     transcript: TranscriptStructure | None
     vep_terms: list[str] | None = None  # consequence terms on the transcript; None if VEP wasn't available
     vep_unavailable: bool = False
-    # The SV covers the whole gene (with its flanks) at every end of the breakpoint windows; then no transcript is
-    # fetched unless a rule needs one (see _needs_transcript)
+    # A deletion, duplication or inversion covers the whole gene (with its flanks) at every end of the breakpoint
+    # windows; then no transcript is fetched unless a rule needs one (see _needs_transcript)
     contained: bool = False
 
 
@@ -694,6 +695,11 @@ def classify(
 
     tests_lof = is_tsg and change in {"DEL", "DUP", "INS", "INV"}
     tests_amplification = is_oncogene and change == "DUP"
+    if change == "INV" and gene.contained:
+        # A gene flipped whole is intact; the inversion rule is for genes it breaks
+        statement = f"The inversion contains all of {gene.symbol} without breaking it, so the gene is intact."
+        outcomes = [RuleOutcome(RULE_LOF, OUTCOME_NOT_MET, statement)] if tests_lof else []
+        return SvGeneResult(gene.symbol, CLASS_VUS, REASON_RULES_DONT_APPLY, statement, outcomes=outcomes)
     tx = gene.transcript
     if tx is None and _needs_transcript(sv, change, gene.contained, tests_lof, tests_amplification):
         statement = f"No reliable transcript coordinates for {gene.symbol}."
@@ -716,7 +722,7 @@ def classify(
             f"The duplication contains all of {gene.symbol}; duplicating a whole gene isn't a loss of function.",
         ))
     elif tests_lof:
-        outcome, detail = _lof_with_uncertainty(sv, change, tx)
+        outcome, detail = _lof_with_uncertainty(sv, change, tx, _sv_noun(sv))
         if outcome == _UNCERTAIN:
             outcomes.append(RuleOutcome(
                 RULE_LOF, OUTCOME_NOT_ENOUGH_INFORMATION,
@@ -731,9 +737,8 @@ def classify(
             if vep_term:
                 outcomes.append(RuleOutcome(RULE_LOF, OUTCOME_MET, f"VEP gives {vep_term} on {tx.transcript}."))
             else:
-                outcomes.append(RuleOutcome(
-                    RULE_LOF, OUTCOME_NOT_MET, f"No loss of function of {tx.transcript} found." + vep_note
-                ))
+                vep_finding = vep_note or " VEP finds no loss of function."
+                outcomes.append(RuleOutcome(RULE_LOF, OUTCOME_NOT_MET, detail + vep_finding))
 
     if tests_amplification:
         kind, detail = _amplification(sv, gene.symbol, tx, tumor_codes, tumor_type)
@@ -787,16 +792,55 @@ def _vep_lof_term(terms: list[str] | None) -> str | None:
     return None
 
 
-def _lof_with_uncertainty(sv: StructuralVariant, change: str, tx: TranscriptStructure) -> tuple[str, str]:
-    """Coordinate check at the reported breakpoints, then at the ends of each confidence interval."""
-    reported = _lof_by_coordinates(change, sv.start, sv.end, sv.insertion_length, tx)
+def _lof_with_uncertainty(
+    sv: StructuralVariant, change: str, tx: TranscriptStructure, noun: str
+) -> tuple[str, str]:
+    """Coordinate check at the reported breakpoints, then at the ends of each confidence interval.
+
+    When no loss of function is found, the detail says why; a distance from the coding sequence is the
+    smallest over every combination of breakpoints.
+    """
     corners = _breakpoint_corners(sv)
+    extents = [(sv.start, sv.end), *corners]
+    reported = _lof_by_coordinates(change, sv.start, sv.end, sv.insertion_length, tx, noun, extents)
     if corners and any(
-        _lof_by_coordinates(change, start, end, sv.insertion_length, tx)[0] != reported[0]
+        _lof_by_coordinates(change, start, end, sv.insertion_length, tx, noun, extents)[0] != reported[0]
         for start, end in corners
     ):
         return _UNCERTAIN, ""
     return reported
+
+
+def _sv_noun(sv: StructuralVariant) -> str:
+    """How the SV is named in a statement: deletion, duplication, insertion, inversion, copy number loss or gain."""
+    if sv.sv_type == "CNV":
+        assert sv.copy_number is not None
+        return "copy number loss" if sv.copy_number < NORMAL_COPY_NUMBER else "copy number gain"
+    return {"DEL": "deletion", "DUP": "duplication", "INS": "insertion", "INV": "inversion"}[sv.sv_type]
+
+
+def _bases_from_coding(extents: list[tuple[int, int]], tx: TranscriptStructure) -> int | None:
+    """Fewest bases between any of the extents and the coding sequence; None if one of them overlaps it."""
+    gaps = []
+    for start, end in extents:
+        for part_start, part_end in _coding_parts(tx):
+            if start < part_end and part_start < end:
+                return None
+            gaps.append(part_start - end if end <= part_start else start - part_end)
+    return min(gaps) if gaps else None
+
+
+def _outside_coding(noun: str, extents: list[tuple[int, int]], tx: TranscriptStructure) -> str:
+    bases = _bases_from_coding(extents, tx)
+    if bases is None:
+        return f"The {noun} lies outside the coding sequence of {tx.transcript} at its reported breakpoints."
+    if bases == 0:
+        return f"The {noun} borders the coding sequence of {tx.transcript} without reaching it."
+    unit = "base" if bases == 1 else "bases"
+    return f"The {noun} lies {bases:,} {unit} outside the coding sequence of {tx.transcript}."
+
+
+NO_NMD_PLACE = "(it's in the last exon, or near the end of the second-to-last exon)"
 
 
 def _breakpoint_corners(sv: StructuralVariant) -> list[tuple[int, int]]:
@@ -827,12 +871,19 @@ def _coding_bases_in(start: int, end: int, tx: TranscriptStructure) -> int:
 
 
 def _lof_by_coordinates(
-    change: str, start: int, end: int, insertion_length: int | None, tx: TranscriptStructure
+    change: str,
+    start: int,
+    end: int,
+    insertion_length: int | None,
+    tx: TranscriptStructure,
+    noun: str,
+    extents: list[tuple[int, int]],
 ) -> tuple[str, str]:
+    """Whether the SV is a loss of function by coordinates, with the reason either way."""
     if change == "DEL":
         if _overlaps_coding(start, end, tx):
-            return _FIRED, f"The deletion removes coding sequence of {tx.transcript}."
-        return _NOT_FIRED, ""
+            return _FIRED, f"The {noun} removes coding sequence of {tx.transcript}."
+        return _NOT_FIRED, _outside_coding(noun, extents, tx)
 
     if change == "INV":
         in_cds = [tx.cds_start < breakpoint < tx.cds_end for breakpoint in (start, end)]
@@ -840,32 +891,53 @@ def _lof_by_coordinates(
             return _FIRED, f"The inversion has one breakpoint between the start and stop codons of {tx.transcript}."
         if _overlaps_coding(start, end, tx):
             return _FIRED, f"The inversion contains coding sequence of {tx.transcript}."
-        return _NOT_FIRED, ""
+        if in_cds[0]:
+            return _NOT_FIRED, (
+                f"Both breakpoints of the inversion are in the same intron of {tx.transcript}, "
+                "so no coding sequence is inverted."
+            )
+        return _NOT_FIRED, _outside_coding(noun, extents, tx)
 
     if change == "INS":
         if not any(part_start < start < part_end for part_start, part_end in _coding_parts(tx)):
-            return _NOT_FIRED, ""
+            return _NOT_FIRED, _outside_coding(noun, extents, tx)
         if insertion_length is None:
             return _UNKNOWN_LENGTH, f"the insertion in coding sequence of {tx.transcript} has no known length"
         shift_position = start if tx.strand == "+" else start - 1
-        if insertion_length % 3 and _nmd_predicted(shift_position, tx):
+        if insertion_length % 3 == 0:
+            return _NOT_FIRED, f"The {insertion_length}-base insertion keeps the frame of {tx.transcript}."
+        if _nmd_predicted(shift_position, tx):
             return _FIRED, (
                 f"The {insertion_length}-base insertion shifts the frame of {tx.transcript}, with NMD predicted."
             )
-        return _NOT_FIRED, ""
+        return _NOT_FIRED, (
+            f"The {insertion_length}-base insertion shifts the frame of {tx.transcript}, but NMD isn't predicted "
+            f"{NO_NMD_PLACE}."
+        )
 
     if change == "DUP":
         intragenic = tx.tx_start <= start and end <= tx.tx_end
         added = _coding_bases_in(start, end, tx)
-        if not intragenic or added == 0:
-            return _NOT_FIRED, ""
+        if added == 0:
+            return _NOT_FIRED, _outside_coding(noun, extents, tx)
+        if not intragenic:
+            return _NOT_FIRED, (
+                f"The {noun} extends beyond {tx.transcript}, so a complete copy of the transcript remains."
+            )
         shift_position = end if tx.strand == "+" else start - 1
-        if added % 3 and _nmd_predicted(shift_position, tx):
+        if added % 3 == 0:
+            return _NOT_FIRED, (
+                f"The tandem duplication adds {added} coding bases to {tx.transcript}, keeping the frame."
+            )
+        if _nmd_predicted(shift_position, tx):
             return _FIRED, (
                 f"The tandem duplication adds {added} coding bases to {tx.transcript}, shifting the frame, "
                 "with NMD predicted."
             )
-        return _NOT_FIRED, ""
+        return _NOT_FIRED, (
+            f"The tandem duplication adds {added} coding bases to {tx.transcript}, shifting the frame, "
+            f"but NMD isn't predicted {NO_NMD_PLACE}."
+        )
 
     return _NOT_FIRED, ""
 
@@ -1000,24 +1072,17 @@ def predict_structural_variant(
 
 
 def _find_genes(sv: StructuralVariant, build: GenomeBuild) -> list[GeneHit]:
-    if sv.sv_type == "INV":
-        hits: dict[str, GeneHit] = {}
-        for breakpoint in (sv.start, sv.end):
-            for hit in find_genes(
-                sv.chromosome, max(breakpoint - GENE_FLANK, 0), breakpoint + GENE_FLANK, build
-            ):
-                hits.setdefault(hit.symbol, hit)
-        return list(hits.values())
+    # An inversion's genes include those it flips whole: they're reported as intact
     return find_genes(sv.chromosome, max(sv.start - GENE_FLANK, 0), sv.end + GENE_FLANK, build)
 
 
 def _contains_gene(sv: StructuralVariant, change: str | None, hit: GeneHit) -> bool:
-    """Whether a deletion or duplication covers the gene and its flanks at every end of the breakpoint windows.
+    """Whether a deletion, duplication or inversion covers the gene and its flanks at every breakpoint window end.
 
-    Then the coordinate check decides the loss-of-function rule without VEP: a deletion removes the gene's coding
-    sequence (met), and a duplication leaves a whole copy (not met).
+    Then the loss-of-function rule is decided without VEP: a deletion removes the gene's coding sequence (met), a
+    duplication leaves a whole copy (not met), and an inversion flips the gene whole without breaking it (not met).
     """
-    if change not in {"DEL", "DUP"}:
+    if change not in {"DEL", "DUP", "INV"}:
         return False
     corners = _breakpoint_corners(sv) or [(sv.start, sv.end)]
     return all(start <= hit.start - GENE_FLANK and hit.end + GENE_FLANK <= end for start, end in corners)
@@ -1028,10 +1093,10 @@ def _needs_transcript(
 ) -> bool:
     """Whether a rule tested uses the gene's transcript coordinates.
 
-    The loss-of-function rule does, except for a duplication containing the whole gene. The amplification rule does
-    only when the copy number is known and at least 5; otherwise it stops before using them.
+    The loss-of-function rule does, except for a duplication or inversion containing the whole gene. The
+    amplification rule does only when the copy number is known and at least 5; otherwise it stops before using them.
     """
-    lof_needs = tests_lof and not (change == "DUP" and contained)
+    lof_needs = tests_lof and not (change in {"DUP", "INV"} and contained)
     amplification_needs = (
         tests_amplification and sv.copy_number is not None and sv.copy_number >= AMPLIFICATION_MIN_COPY_NUMBER
     )
