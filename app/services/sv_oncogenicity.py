@@ -48,8 +48,9 @@ published pieces, and not validated. Sections, in order of use:
 7. FHIR Observation per SV x gene: classification (``possibly-oncogenic`` or
    ``vus``) with the reason as text; the gene (``gene-studied``, LOINC 48018-6,
    coded with its HGNC ID) and the build (``reference-sequence-assembly``, LOINC
-   62374-4), as in the Genomics Reporting IG; one component per rule tested
-   (code: the rule; ``valueBoolean``: met or not; ``interpretation.text``: why;
+   62374-4), as in the Genomics Reporting IG; one component per rule, for
+   every gene, a rule that doesn't apply being not met (code: the rule;
+   ``valueBoolean``: met or not; ``interpretation.text``: why;
    ``dataAbsentReason`` when there isn't enough information); the row as
    submitted (``submitted-variant`` extension, ``ID`` included); the tumor type
    when given; and ``method``.
@@ -651,7 +652,7 @@ class SvGeneResult:
     detail: str
     rules: list[str] = field(default_factory=list)  # the rules that were met
     hgnc_id: str | None = None
-    outcomes: list[RuleOutcome] = field(default_factory=list)  # every rule tested for this gene
+    outcomes: list[RuleOutcome] = field(default_factory=list)  # both rules: tested, or not met because untested
 
     @property
     def text(self) -> str:
@@ -677,6 +678,45 @@ def classify(
     tumor_codes: frozenset[str] | None,
     tumor_type: str | None,
 ) -> SvGeneResult:
+    """Classify one gene. Both rules are reported: a rule not tested is not met, with the reason it doesn't apply."""
+    result = _classify_tested_rules(sv, gene, tumor_codes, tumor_type)
+    tested = {item.rule: item for item in result.outcomes}
+    result.outcomes = [
+        tested.get(rule) or RuleOutcome(rule, OUTCOME_NOT_MET, _untested_reason(rule, sv, gene))
+        for rule in (RULE_LOF, RULE_AMPLIFICATION)
+    ]
+    # When the rules don't apply, the reason is why each rule wasn't met
+    if result.classification == CLASS_VUS and result.reason == REASON_RULES_DONT_APPLY and effective_change(sv):
+        result.detail = " ".join(item.statement for item in result.outcomes)
+    return result
+
+
+def _untested_reason(rule: str, sv: StructuralVariant, gene: GeneContext) -> str:
+    """Why a rule wasn't tested for this gene and SV."""
+    change = effective_change(sv)
+    if rule == RULE_LOF:
+        if gene.role not in {GENE_ROLE_TSG, GENE_ROLE_BOTH}:
+            return f"{gene.symbol} isn't a tumor suppressor in OncoKB."
+        return "Copy number 2 is neither a loss nor a gain."
+    if gene.role not in {GENE_ROLE_ONCOGENE, GENE_ROLE_BOTH}:
+        return f"{gene.symbol} isn't an oncogene in OncoKB."
+    if change is None:
+        return "Copy number 2 is neither a loss nor a gain."
+    if change == "DEL":
+        if sv.sv_type == "CNV":
+            return f"Copy number {sv.copy_number:g} is a loss, not a gain."
+        return "A deletion is a loss, not a gain."
+    noun = _sv_noun(sv)
+    article = "An" if noun[0] in "aeiou" else "A"
+    return f"{article} {noun} isn't a copy number gain."
+
+
+def _classify_tested_rules(
+    sv: StructuralVariant,
+    gene: GeneContext,
+    tumor_codes: frozenset[str] | None,
+    tumor_type: str | None,
+) -> SvGeneResult:
     is_tsg = gene.role in {GENE_ROLE_TSG, GENE_ROLE_BOTH}
     is_oncogene = gene.role in {GENE_ROLE_ONCOGENE, GENE_ROLE_BOTH}
     if not (is_tsg or is_oncogene):
@@ -695,11 +735,13 @@ def classify(
 
     tests_lof = is_tsg and change in {"DEL", "DUP", "INS", "INV"}
     tests_amplification = is_oncogene and change == "DUP"
-    if change == "INV" and gene.contained:
-        # A gene flipped whole is intact; the inversion rule is for genes it breaks
+    if tests_lof and change == "INV" and gene.contained:
+        # A gene flipped whole is intact; the inversion criteria are for genes it breaks
         statement = f"The inversion contains all of {gene.symbol} without breaking it, so the gene is intact."
-        outcomes = [RuleOutcome(RULE_LOF, OUTCOME_NOT_MET, statement)] if tests_lof else []
-        return SvGeneResult(gene.symbol, CLASS_VUS, REASON_RULES_DONT_APPLY, statement, outcomes=outcomes)
+        return SvGeneResult(
+            gene.symbol, CLASS_VUS, REASON_RULES_DONT_APPLY, statement,
+            outcomes=[RuleOutcome(RULE_LOF, OUTCOME_NOT_MET, statement)],
+        )
     tx = gene.transcript
     if tx is None and _needs_transcript(sv, change, gene.contained, tests_lof, tests_amplification):
         statement = f"No reliable transcript coordinates for {gene.symbol}."
@@ -1159,8 +1201,9 @@ ASSEMBLY_ANSWERS = {
     "GRCh37": Coding(system=LOINC_SYSTEM, code="LA14029-5", display="GRCh37"),
     "GRCh38": Coding(system=LOINC_SYSTEM, code="LA26806-2", display="GRCh38"),
 }
-# One component per rule tested: code = the rule; valueBoolean = whether it was met; interpretation.text =
-# why. When there isn't enough information to tell, dataAbsentReason replaces the value.
+# One component per rule (a rule not tested is not met, with the reason): code = the rule; valueBoolean = whether
+# it was met; interpretation.text = why. When there isn't enough information to tell, dataAbsentReason replaces
+# the value.
 RULE_CODES = {
     RULE_LOF: ("tsg-loss-of-function", "Loss of function in a tumor suppressor"),
     RULE_AMPLIFICATION: ("oncogene-amplification", "Amplification of an oncogene"),

@@ -146,7 +146,8 @@ def test_erbb2_amplification_in_colorectal_cancer_is_possibly_oncogenic(network)
     obs = _by_gene(_observations(_get(row, "Colorectal Cancer")))["ERBB2"]
     assert _classification(obs)[0] == "possibly-oncogenic"
     assert _rule(obs, AMPLIFICATION_RULE) is True
-    assert _rule(obs, LOF_RULE) is None
+    assert _rule(obs, LOF_RULE) is False
+    assert _component(obs, LOF_RULE)["interpretation"][0]["text"] == "ERBB2 isn't a tumor suppressor in OncoKB."
     assert {"url": "https://oncogenicity-predictor.example/fhir/StructureDefinition/tumor-type",
             "valueString": "Colorectal Cancer"} in obs["extension"]
 
@@ -198,7 +199,9 @@ def test_non_cancer_gene_is_vus_not_a_cancer_gene(network) -> None:
     obs = _by_gene(_observations(_get("chr1 29500 . T <DEL> . PASS SVTYPE=DEL;END=31500")))["OR4F5"]
     code, text = _classification(obs)
     assert code == "vus" and "not a cancer gene" in text
-    assert _rule(obs, LOF_RULE) is None and _rule(obs, AMPLIFICATION_RULE) is None
+    assert _rule(obs, LOF_RULE) is False and _rule(obs, AMPLIFICATION_RULE) is False
+    assert _component(obs, LOF_RULE)["interpretation"][0]["text"] == "OR4F5 isn't a tumor suppressor in OncoKB."
+    assert _component(obs, AMPLIFICATION_RULE)["interpretation"][0]["text"] == "OR4F5 isn't an oncogene in OncoKB."
 
 
 def test_non_cancer_genes_get_no_vep_call(network) -> None:
@@ -314,6 +317,14 @@ def test_observation_echoes_submitted_row_and_build(network) -> None:
             },
             "valueBoolean": True,
             "interpretation": [{"text": "The deletion removes coding sequence of NM_000038.6."}],
+        },
+        {
+            "code": {
+                **coded(TEMP_SYSTEM, "oncogene-amplification", "Amplification of an oncogene"),
+                "text": "Amplification of an oncogene",
+            },
+            "valueBoolean": False,
+            "interpretation": [{"text": "APC isn't an oncogene in OncoKB."}],
         },
     ]
     assert all("interpretation" not in component for component in obs["component"][:2])
@@ -596,9 +607,11 @@ def test_not_met_loss_of_function_notes_vep_unavailable(network) -> None:
 def test_oncogene_inside_an_inversion_is_vus_intact(network) -> None:
     obs = _by_gene(_observations(_get("chr1 5000 . T <INV> . PASS SVTYPE=INV;END=40000")))["NTRK1"]
     code, text = _classification(obs)
-    assert code == "vus" and "rules don't apply" in text
-    assert "The inversion contains all of NTRK1 without breaking it, so the gene is intact." in text
-    assert _rule(obs, LOF_RULE) is None and _rule(obs, AMPLIFICATION_RULE) is None
+    assert text == (
+        "VUS: rules don't apply. NTRK1 isn't a tumor suppressor in OncoKB. An inversion isn't a copy number gain."
+    )
+    assert _rule(obs, LOF_RULE) is False and _rule(obs, AMPLIFICATION_RULE) is False
+    assert _component(obs, AMPLIFICATION_RULE)["interpretation"][0]["text"] == "An inversion isn't a copy number gain."
     assert "NM_002529" not in network["structure_calls"]
 
 
@@ -617,3 +630,17 @@ def test_tsg_an_imprecise_inversion_may_break_is_still_assessed(network) -> None
     obs = _by_gene(_observations(_get("chr10 44000 . N <INV> . PASS SVTYPE=INV;END=70000;CIPOS=0,2000")))["PTEN"]
     assert "without breaking it" not in _classification(obs)[1]
     assert "NM_000314" in network["structure_calls"]
+
+
+def test_tsg_inside_an_inversion_reports_both_rules(network) -> None:
+    obs = _by_gene(_observations(_get("chr10 40000 . N <INV> . PASS SVTYPE=INV;END=70000")))["PTEN"]
+    assert _classification(obs)[1] == (
+        "VUS: rules don't apply. The inversion contains all of PTEN without breaking it, so the gene is intact. "
+        "PTEN isn't an oncogene in OncoKB."
+    )
+    assert _rule(obs, AMPLIFICATION_RULE) is False
+
+
+def test_copy_number_loss_of_an_oncogene_is_not_a_gain(network) -> None:
+    obs = _by_gene(_observations(_get("chr17 9000 . G <CNV> . PASS SVTYPE=CNV;END=13000;CN=1")))["ERBB2"]
+    assert _component(obs, AMPLIFICATION_RULE)["interpretation"][0]["text"] == "Copy number 1 is a loss, not a gain."
