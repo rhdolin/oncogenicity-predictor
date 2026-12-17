@@ -12,16 +12,6 @@ A version is released when a piece of work is complete and tested; its number is
 
 The running version is reported by `GET /health` and in each FHIR Observation's `method.coding[0].version`.
 
-## [Unreleased]
-
-### Changed
-
-- **VEP requests wait longer and are retried less:** a 60-second timeout (was 30) and one retry (was 3) by default (`VEP_MAX_RETRIES`). An uncached VEP request with the plugins takes 12–23 s and longer when Ensembl is busy, so 30 seconds cut requests off and the retries multiplied the wait: a prediction could take several minutes before failing. Applies to simple variants and to the SV endpoint's VEP calls. No score changes.
-
-### Fixed
-
-- **`/predictSVOncogenicity` no longer fails when the genomics server doesn't have one gene's transcript.** In 3.0.0, the server's refusal (HTTP 400) for one transcript failed the whole request with HTTP 502, for example any SV reaching VEGFA on GRCh37 (NM_001171623). That gene is again VUS for not enough information ("No reliable transcript coordinates for VEGFA."), and the other genes are classified. Only a server that can't be reached after retries fails the request.
-
 ## [3.0.0] - 2026-12-17
 
 No existing simple-variant score, evidence code, or classification changes.
@@ -34,11 +24,15 @@ No existing simple-variant score, evidence code, or classification changes.
   - A met amplification rule says, for example, "The gain includes all of MET's coding sequence (NM_000245.4), at copy number 5, and amplification of MET is listed as a driver of Non-Small Cell Lung Cancer in the Cancer Genome Interpreter catalog."
   - A rule that doesn't apply to the gene or the change is not met, with the reason (for example "NTRK1 isn't a tumor suppressor in OncoKB.", "An inversion isn't a copy number gain."). When loss of function isn't met, the statement gives the coordinate reason and what VEP found (for example "The deletion lies 1,168 bases outside the coding sequence of NM_000546.6. VEP finds no loss of function.").
   - Transcript coordinates whose coding start or end falls outside the transcript's exons aren't used (some on the genomics server have been wrong); the rules that need them give not enough information.
-  - If the genomics server can't give the genes, or the transcript coordinates a rule needs, after retries, the request returns HTTP 502 rather than a prediction.
+  - If the genomics server can't be reached for the genes, or for the transcript coordinates a rule needs, after retries, the request returns HTTP 502 rather than a prediction. A transcript the server doesn't have (it answers HTTP 400, for example VEGFA's NM_001171623 on GRCh37) leaves only that gene without coordinates: it is VUS for not enough information ("No reliable transcript coordinates for VEGFA."), and the other genes are classified.
   - Genomics server lookups run in parallel, at most 4 at a time, and are retried up to 3 times (after 2, 5 and 10 seconds); VEP and transcript coordinates are fetched only when a rule needs them.
 - **Breaking: `GET /predictOncogenicity` now returns a FHIR Bundle** holding its one Observation, instead of the bare Observation. The Observation itself is unchanged. Callers of this GET must read `entry[0].resource`.
 - New tumor types `Colorectal Cancer` and `Hepatocellular Carcinoma`. The simple-variant rules have no mapping for them, so their scores don't change.
 - FHIR Observation components can now carry `valueCodeableConcept` and `valueBoolean` (used by the SV endpoint). A component with no interpretation now omits `interpretation`, and a CodeableConcept with no coding omits `coding`, instead of emitting empty lists.
+
+### Reliability
+
+- **VEP requests wait longer and are retried less:** a 60-second timeout (was 30) and one retry (was 3) by default (`VEP_MAX_RETRIES`). An uncached VEP request with the plugins takes 12–23 s and longer when Ensembl is busy, so 30 seconds cut requests off and the retries multiplied the wait: a prediction could take several minutes before failing. Applies to simple variants and to the SV endpoint's VEP calls. No score changes.
 
 ### Data
 
