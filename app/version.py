@@ -2,9 +2,11 @@
 
 Semantic versioning keyed to scoring behaviour (docs/v2-design.md section 4):
 
-- major: any code change that can alter a score, evidence code, or classification,
-  or a change that breaks existing API clients
-- minor: output/API additions that change no score, and curated data refreshes
+- major: a change that breaks existing API clients, or a change in how a lane
+  fundamentally decides - new or retired evidence criteria, a different basis for
+  applying one, or a revised scoring threshold
+- minor: scoring changes within an existing approach, output/API additions, and
+  curated data refreshes
 - patch: fixes with no intended scoring change, and docs
 
 Used by the FastAPI app version, the FHIR ``Observation.method`` (coding version
@@ -15,5 +17,5 @@ it to the new number in the commit that is tagged.
 
 ALGORITHM_NAME = "OncogenicityPredictor"
 ALGORITHM_CODE = "oncogenicity-predictor"
-ALGORITHM_VERSION = "3.0.0"
+ALGORITHM_VERSION = "3.1.0"
 REPOSITORY_URL = "https://github.com/rhdolin/oncogenicity-predictor"

@@ -27,6 +27,21 @@ GENE_ROLE_TSG = "tsg"
 GENE_ROLE_BOTH = "oncogene_and_tsg"
 GENE_ROLE_NEITHER = "neither"
 
+# Tumor-type-specific role for genes OncoKB marks ONCOGENE_AND_TSG. Read this as an
+# exception list, not as coverage to be completed: of OncoKB's 68 dual-role genes only
+# GATA3 has been curated, and the effect of adding a gene is narrower than it looks.
+#
+# For OVS1 the table is a *veto*, not a resolver. A dual-role gene absent from this table
+# still receives OVS1 on null variants, via the dual-role policy in predictive.py
+# (loss of function acts through the tumor suppressor role). Adding an entry can only
+# *withdraw* OVS1, and only in the tumor types mapped to GENE_ROLE_ONCOGENE.
+#
+# Only the lanes that need a direction -- the ClinMAVE functional lane (OS2/SBS2) and
+# OM2 for stop_lost -- gain anything from an entry, and only when the caller supplies a
+# tumorType. With tumorType omitted, resolve_gene_role returns None before reaching here,
+# so every entry in this table is inert.
+#
+# Keys must be TumorType literals (app/models/tumor_types.py).
 DUAL_ROLE_TUMOR_TYPE_ROLE: dict[str, dict[str, str]] = {
     "GATA3": {
         "Peripheral T-Cell Lymphoma": GENE_ROLE_ONCOGENE,

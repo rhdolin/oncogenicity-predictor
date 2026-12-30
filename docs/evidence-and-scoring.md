@@ -308,7 +308,7 @@ For dual-role genes, optional `tumorType` can resolve whether the queried contex
 
 ### Purpose
 
-The functional pipeline uses locally retained [ClinMAVE](https://ngdc.cncb.ac.cn/clinmave/) per-gene CSV exports to map curated functional assay results into `OS2`, `SBS2`, or a neutral score of `0`.
+The functional pipeline uses locally retained [ClinMAVE](https://ngdc.cncb.ac.cn/clinmave/) per-gene CSV exports, plus a supplement of genes ClinMAVE does not yet cover, to map curated functional assay results into `OS2`, `SBS2`, or a neutral score of `0`. Results whose assay readout does not bear on oncogenicity are excluded before scoring.
 
 ### Current Upstream Inputs
 
@@ -318,6 +318,8 @@ The current implementation depends on:
 - `normalizedVariant.transcript_hgvs.mane_select_b38`
 - optional `tumorType`
 - local ClinMAVE files under `data/clinmave/variants.<GENE>.csv.gz` (gzip-compressed ClinMAVE exports; panel rule and provenance in `data/clinmave/SOURCE.md`)
+- local supplement files under `data/clinmave_supplement/variants.<GENE>.csv.gz`, in the same schema: functional data for genes the public ClinMAVE release does not cover, provided directly by the ClinMAVE team and rewritten by `app/services/utilities/clinmave_supplement_builder.py` (provenance in `data/clinmave_supplement/SOURCE.md`). A separate directory because the downloader deletes anything in `data/clinmave/` whose gene is not in the ClinMAVE panel
+- the assay-scope table `data/clinmave_assay_scope.csv`, which records per publication what each study's results may be used for
 - local gene roles from the OncoKB Cancer Gene List, `data/OncoKB_CancerGeneList.tsv` (`Gene Type`: `ONCOGENE`, `TSG`, `ONCOGENE_AND_TSG`; other values or absent genes have no role)
 
 ClinMAVE `Identifier` values are normalized from forms like:
@@ -335,9 +337,22 @@ The pipeline first performs exact equality matching against `mane_select_b38`, t
 - primary match key: `normalizedVariant.transcript_hgvs.mane_select_b38`, by exact string equality after ClinMAVE identifier normalization
 - protein-level fallback, only if the exact match finds nothing and the most severe consequence is `missense_variant`: match ClinMAVE rows with the same three-letter missense change (parsed from the `(p.…)` part of the ClinMAVE `Identifier`, e.g. `p.Arg175His`) on the same transcript accession, ignoring version. A different nucleotide change producing the same amino-acid change therefore matches. Synonymous, truncating, and indel variants use exact matching only
 - `matchedData.matchType` records `exact` or `protein`; `matchingClinmaveIdentifiers` lists the matched rows, `maneSelectB38` is the queried variant and `clinmaveTranscriptHgvs` the matched ClinMAVE row's transcript HGVS
-- no fallback to alternate transcripts or genomic matching
+- genomic fallback, tried whenever the transcript key cannot reach a row: the variant's GRCh38 coordinate (chromosome, position, reference, alternate) is looked up against a coordinate index built over the supplement cache. This is what makes a non-coding variant reachable at all - a TERT promoter variant resolves to no gene symbol and no MANE coding HGVS, so without it the lane stops before matching. The index covers the supplement only; the main cache is coding and the transcript key already reaches it. `matchedData.matchType` records `genomic`
+- no fallback to alternate transcripts
 - if the queried gene is not present in the retained ClinMAVE panel, return `not_available`
 - if the gene is present but the variant is not found, return `not_available`
+
+### Current Assay-Scope Policy
+
+A ClinMAVE row says a variant was gain-of-function, loss-of-function or functionally normal *in the assay that study ran*; it does not say the readout bears on oncogenicity. `data/clinmave_assay_scope.csv` records, per publication and optionally per gene and per phenotype, whether each of the three classifications may count. Matched rows are filtered through it before the conflict check and before any rule fires.
+
+- resolution is most-specific-wins, scored `(2 if gene given) + (1 if phenotype given)`, so a gene override beats a phenotype override and both beat the publication default
+- a publication with no row in the table admits every result in both directions, which is the pre-existing behaviour; `data/clinmave/SOURCE.md` lists the snapshot's PubMed IDs so new ones can be judged on each refresh
+- excluded rows are dropped from the matched set, so they neither fire a rule nor create a conflict
+- if every matched row is excluded, the result is `not_available` and the statement names the phenotypes responsible
+- `matchedData` records `assayScopeExcludedRowCount`, `assayScopeExcludedPhenotypes` and `assayScopeExcludedPublications`
+
+Rationale and the per-publication judgements are in `functional-data-design.md` section 6.1.
 
 ### Current Functional Class Mapping
 
@@ -367,24 +382,28 @@ Genes resolve to oncogene or tumor suppressor gene using the OncoKB Cancer Gene 
 - tumor suppressor gene + `Loss-of-function` -> `OS2`, score `4`
 - oncogene + `Functionally normal` -> `SBS2`, score `-4`
 - tumor suppressor gene + `Functionally normal` -> `SBS2`, score `-4`
-- oncogene + `Loss-of-function` -> score `0`, `applied`
+- oncogene + `Loss-of-function`, where the queried variant's most severe consequence is `stop_gained` or `frameshift_variant` -> `SBS2`, score `-4`. A truncated protein cannot be constitutively activating, so the variant shows no oncogenic effect
+- oncogene + `Loss-of-function`, any other consequence -> score `0`, `applied`. A missense loss-of-function measures reduced activity, which is weaker ground for asserting no oncogenic effect
 - tumor suppressor gene + `Gain-of-function` -> score `0`, `applied`
-- conflicting ClinMAVE classifications among the matched rows (exact or protein-level) -> score `0`, `applied`
+- conflicting ClinMAVE classifications among the matched rows that the assay-scope table admits (exact or protein-level) -> score `0`, `applied`
 
 ### Current Availability Semantics
 
 - `not_available` when annotation failed
-- `not_available` when no gene symbol was resolved
-- `not_available` when no MANE transcript HGVS representation was resolved
+- `not_available` when no gene symbol was resolved and the GRCh38 coordinate matches nothing in the supplement (when it does match, the gene is taken from the matched rows)
+- `not_available` when no MANE transcript HGVS representation was resolved and the GRCh38 coordinate matches nothing in the supplement
 - `not_available` when the gene is not in the retained ClinMAVE panel
 - `not_available` when the gene is supported but the variant is not found
+- `not_available` when matched rows exist but the assay-scope table excludes all of them
 - `not_available` when tumor-type context is required but missing or unresolved
 - `applied` when a ClinMAVE row is found and evaluated, including score `0` outcomes
 - `applied` when matched ClinMAVE rows are found but contain conflicting classifications, in which case the statement explains that no functional rule is applied
 
 ### Current Data Access Strategy
 
-- ClinMAVE gene CSVs are read directly from their compressed files, lazily, one gene at a time, on first use
+- ClinMAVE gene CSVs are read directly from their compressed files, lazily, one gene at a time, on first use; the main cache and the supplement are indexed together for a gene present in both
+- the assay-scope table is parsed once on first use and cached for the life of the process
+- the supplement's GRCh38 coordinate index is built once on first use and cached for the life of the process
 - parsed rows are cached in memory for the life of the process
 - the pipeline does not preload all retained ClinMAVE files at startup
 

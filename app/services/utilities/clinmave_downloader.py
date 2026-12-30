@@ -20,7 +20,10 @@ What it writes to ``data/clinmave/``:
   uncompressed CSV, the date that content was first downloaded (snapshot date),
   and status.
 - ``SOURCE.md``: provenance for the panel (rule, OncoKB version used, gene count,
-  snapshot dates). Regenerated on every full-panel run.
+  snapshot dates) plus the list of PubMed IDs present in the snapshot. Regenerated
+  on every full-panel run. Diff that list after a refresh: a new publication needs
+  a judgement about what its results may be used for, as rows in
+  ``data/clinmave_assay_scope.csv``.
 
 On a full-panel run, files for genes that are no longer in the panel are removed.
 
@@ -350,7 +353,36 @@ def write_manifest(path: Path, results: list[DownloadResult]) -> None:
             )
 
 
-def write_source_file(path: Path, results: list[DownloadResult], oncokb_path: Path) -> None:
+def collect_publications(output_dir: Path, results: list[DownloadResult]) -> list[str]:
+    """Distinct PubMed IDs in the downloaded exports, so SOURCE.md records the set.
+
+    A refresh that adds a publication shows up as a diff here, which is the cue to
+    judge the new study and add rows to ``data/clinmave_assay_scope.csv``.
+    """
+    pmids: set[str] = set()
+    for result in results:
+        if result.status != STATUS_OK:
+            continue
+        file_path = output_dir / result.filename
+        if not file_path.exists():
+            continue
+        try:
+            with gzip.open(file_path, "rt", encoding="utf-8-sig", newline="") as handle:
+                for row in csv.DictReader(handle):
+                    pmid = (row.get("Publication") or "").strip()
+                    if pmid:
+                        pmids.add(pmid)
+        except (OSError, csv.Error):
+            continue
+    return sorted(pmids)
+
+
+def write_source_file(
+    path: Path,
+    results: list[DownloadResult],
+    oncokb_path: Path,
+    publications: list[str] | None = None,
+) -> None:
     ok = [result for result in results if result.status == STATUS_OK]
     dates = sorted({result.snapshot_date for result in ok if result.snapshot_date})
     oncokb_manifest = read_manifest(manifest_path_for(oncokb_path)) or {}
@@ -372,8 +404,22 @@ def write_source_file(path: Path, results: list[DownloadResult], oncokb_path: Pa
         "- Files: `variants.<GENE>.csv.gz`, the ClinMAVE CSV export, gzip-compressed without other changes",
         f"- `{MANIFEST_FILENAME}`: compressed size, SHA-256 of the uncompressed CSV, snapshot date, status",
         "- ClinMAVE publishes no version numbers or release schedule; snapshot dates are the version record.",
-        "",
     ]
+    if publications is not None:
+        lines += [
+            "",
+            "## Publications in this snapshot",
+            "",
+            "**On every refresh, diff this list.** Each study needs a judgement about what its "
+            "Gain-of-function, Loss-of-function and Functionally normal calls may be used for, "
+            "recorded as rows in `data/clinmave_assay_scope.csv`. A publication with no row there "
+            "falls through to today's behaviour, which scores every result at full strength in "
+            "both directions — see `functional-data-design.md` section 6.1.",
+            "",
+            f"- Count: {len(publications)}",
+            "- PubMed IDs: " + ", ".join(publications),
+        ]
+    lines.append("")
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -443,7 +489,12 @@ def main(argv: Iterable[str] | None = None) -> int:
 
     write_manifest(manifest_path, manifest_results)
     if full_panel:
-        write_source_file(output_dir / SOURCE_FILENAME, manifest_results, args.oncokb_file)
+        write_source_file(
+            output_dir / SOURCE_FILENAME,
+            manifest_results,
+            args.oncokb_file,
+            publications=collect_publications(output_dir, manifest_results),
+        )
 
     missing = [result.gene for result in results if result.status == STATUS_NOT_IN_CLINMAVE]
     if missing:

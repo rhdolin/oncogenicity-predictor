@@ -160,12 +160,12 @@ A reader cannot tell what tumor-type context a result was computed under.
 
 A result cannot be reliably tied to the rules that produced it.
 
-**Versioning rule.** Semantic versioning, keyed to *scoring behaviour*:
+**Versioning rule.** Semantic versioning, keyed to *scoring behaviour*. Scores move on most data refreshes, so a score change on its own is not major; what makes it major is a change in the reasoning behind the score. (Reworded 2026-12-29; the original rule made "any change that can alter a score" major, which in practice made almost every refresh a major release.)
 
 | Bump | When | Example |
 | --- | --- | --- |
-| Major (v1 → v2) | Any code change that can alter a score, evidence code, or classification | The SBP2 splicing check; the OP1 splicing line |
-| Minor (1.0 → 1.1) | Output or API additions that change no score; curated data refreshes (see below) | Echoing `tumorType`; a ClinMAVE refresh |
+| Major (v1 → v2) | A change that breaks existing API clients, or a change in how a lane fundamentally decides: new or retired evidence criteria, a different basis for applying one, or a revised scoring threshold | The SBP2 splicing check; the OP1 splicing line |
+| Minor (1.0 → 1.1) | Scoring changes within an existing approach; output or API additions; curated data refreshes (see below) | Echoing `tumorType`; a ClinMAVE refresh |
 | Patch (1.0.0 → 1.0.1) | Bug fixes with no intended scoring change, and docs | — |
 
 **Lock in v1 when coding starts:** tag the then-current `main` commit as `v1.0.0`. The existing evaluation outputs serve as the v1 baseline. They are not rerun, because the commits since they were produced (SPDI support, Swagger UI, test updates) did not change scoring.
@@ -318,7 +318,8 @@ Candidate changes:
     - RHOA has conflicting classifications.
   - These items may still help variants outside the current reference sets, but they will not move the current undercall metrics. The existing downloader ([clinmave_downloader.py](../app/services/utilities/clinmave_downloader.py)) supports per-gene refresh.
 - **ClinMAVE update cadence is unknown.** No version numbers, changelog, or update schedule could be found (2026-12-01). Its data derives from MaveDB, which updates continuously. Our snapshot was committed on 2026-09-15, and the manifest records no download date or ClinMAVE version.
-  - **Action (Bob):** check with the ClinMAVE authors how often ClinMAVE is updated, and whether it has releases or versions we can cite. **Emailed the ClinMAVE team 2026-12-03; awaiting reply.**
+  - **Action (Bob):** check with the ClinMAVE authors how often ClinMAVE is updated, and whether it has releases or versions we can cite. **Emailed the ClinMAVE team 2026-12-03.** Answered 2026-12-05 and 2026-12-21: maintenance continues but no fixed release schedule and no citable version, so snapshot dates in `download-manifest.csv` remain the only version record. Correspondence is recorded in `functional-data-design.md` section 8.
+- **Assay-scope filtering and a supplement cache: adopted (2026-12-29).** Two changes, both specified and measured in [functional-data-design.md](../functional-data-design.md): matched ClinMAVE rows are filtered through `data/clinmave_assay_scope.csv`, which records per publication what each study's results may be used for, and the lane reads a second cache at `data/clinmave_supplement/` holding genes ClinMAVE does not cover (currently TERT and IDH1, sent by the ClinMAVE team). See that document for the per-publication judgements, the measured cache-wide effect, and what remains open.
 - **CIViC functional evidence items: not adopted (2026-12-03).** The functional lane continues to use ClinMAVE only. (CIViC *oncogenicity assertions* are adopted separately, for the predictive lane; see 5.8.) Background: CIViC (CC0) curates per-publication **evidence items**. Its *Functional* type records a finding (Gain of Function, Loss of Function, Unaltered Function, Dominant Negative, Neomorphic, Unknown) with an evidence level, star rating, and citation. Example: [EID12972](https://civicdb.org/evidence/12972), ARAF S214F, Gain of Function, level B, 5 stars, which would map to OS2 for an oncogene. Reasons, checked via the CIViC API on 2026-12-01:
   - **Coverage is tiny:** only **181** accepted functional evidence items exist across all genes, far fewer than ClinMAVE's panel. Expected yield for the functional lane is a handful of matches at most.
   - **Labels don't always fit our mapping.** E.g. [EID9285](https://civicdb.org/evidence/9285) labels TP53 P250L "Gain of Function" while describing dominant-negative activity. Under our current rules, gain of function in a TSG scores 0. Mixed labels would need case-by-case handling.
@@ -729,7 +730,7 @@ Ordered by section.
 
 | Item | Owner / status |
 | --- | --- |
-| ClinMAVE update cadence and citable versions (5.2) | Bob emailed the ClinMAVE team 2026-12-03; awaiting reply |
+| ClinMAVE update cadence and citable versions (5.2) | **Closed.** Answered 2026-12-05 and 2026-12-21: maintenance continues, but no fixed release schedule and no citable version, so snapshot dates in `download-manifest.csv` remain the only version record. Correspondence in `functional-data-design.md` section 8 |
 | Tag `v1.0.0` on commit `7d1a015` (the last commit before v2 data changes; the 2026-12-03 data refreshes are uncommitted) | Before committing any v2 changes |
 
 ## 11. Out of Scope

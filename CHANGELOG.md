@@ -4,13 +4,55 @@ All notable changes to the oncogenicity predictor, newest first. The format foll
 
 Versions follow semantic versioning keyed to scoring behaviour:
 
-- **major**: any change that can alter a score, evidence code, or classification, or a change that breaks existing API clients
-- **minor**: output or API additions that change no score, and curated-data refreshes
+- **major**: a change that breaks existing API clients, or a change in how a lane fundamentally decides — new or retired evidence criteria, a different basis for applying one, or a revised scoring threshold
+- **minor**: scoring changes within an existing approach, output or API additions, and curated-data refreshes
 - **patch**: fixes with no intended scoring change, and documentation
+
+Scores move on most data refreshes, so a score change on its own does not make a release major; what makes it major is a change in the reasoning behind the score.
 
 A version is released when a piece of work is complete and tested; its number is chosen then, from what changed since the last release. To release, set `ALGORITHM_VERSION` in `app/version.py` to the new number, rename [Unreleased] to the version and date, commit, tag, and publish a GitHub release. Between releases, changes are listed under [Unreleased] and the code keeps reporting the last release.
 
 The running version is reported by `GET /health` and in each FHIR Observation's `method.coding[0].version`.
+
+## [3.1.0] - 2026-12-30
+
+Scores change in the functional lane: results from assays
+whose readout doesn't bear on oncogenicity no longer apply `SBS2`, TERT promoter
+variants gain `OS2`, and truncating loss-of-function variants in oncogenes now
+apply `SBS2`. No API change. Measured on the three reference sets in
+`evaluation/output/v3.1/`.
+
+### Functional evidence (`OS2` / `SBS2`)
+
+- **Results are now filtered by what the study's assay can show.** A ClinMAVE row says a variant was gain-of-function, loss-of-function or functionally normal *in the assay that study ran*; it does not say the readout bears on oncogenicity. EGFR p.Leu858Arg was the case that exposed this: three rows, all `Functionally normal`, all agreeing so no conflict check could fire, and all three measuring resistance to osimertinib and afatinib in PC-9 cells. Scored at face value the variant came out benign.
+
+  A new table, `data/clinmave_assay_scope.csv`, records per publication - and optionally per gene and per phenotype - whether each of the three classifications may count. It holds 78 rows covering 31 publications, each judged by reading the paper; the `basis` column carries the reason and `read_level` says whether the judgement came from the abstract or the full methods. Matched rows are filtered through it before the conflict check and before any rule fires. Resolution is most-specific-wins: a gene override beats a phenotype override, and both beat the publication default.
+
+  **A publication with no row in the table keeps the previous behaviour** - every result counts in both directions. `data/clinmave/SOURCE.md` now lists the snapshot's PubMed IDs so new publications can be judged on each refresh.
+
+  When every matched row is excluded the lane returns `not_available` and names the phenotypes responsible. `matchedData` gains `assayScopeExcludedRowCount`, `assayScopeExcludedPhenotypes` and `assayScopeExcludedPublications`.
+
+- **The functional lane now reads a second cache, `data/clinmave_supplement/`,** holding functional data for genes the public ClinMAVE release does not cover. It is a separate directory because the ClinMAVE downloader deletes anything in `data/clinmave/` whose gene is not in the ClinMAVE panel, and a supplement gene by definition is not. A gene present in both is indexed from both.
+
+  The first contents are TERT and IDH1, provided by the ClinMAVE team on 2026-12-26 in response to a request for the Horak 2022 Table 1 genes: TERT 3,478 rows from Kircher et al., *Nat Commun* 2019 (418 `Not classified (<10 tags)` rows dropped), IDH1 12 rows from Hanna et al., *Cell* 2021.
+
+  **TERT c.-124C>T and c.-146C>T go from VUS 5 to Likely Oncogenic 9**, matching the Horak reference exactly, and c.-245T>C stays Benign because the scope table excludes all four of its `No significant effect detected` rows - which is also how Horak read it, applying no functional criterion. c.-124C>A likewise reaches Likely Oncogenic 9; Horak's supplement accepts OS2 for it, though the reference row in `variantListMaster.csv` records VUS 5, so it counts as a new disagreement in the evaluation.
+
+  **IDH1 changes nothing.** Its rows cite `NM_001282387.1` and `NM_001282386.1` against MANE `NM_005896.4` so they never match on transcript, and all 12 are `Functionally normal` on phenotypes the scope table excludes, so the coordinate fallback finds nothing admissible either.
+
+- **A truncating loss-of-function variant in an oncogene now applies `SBS2` −4**, where it previously scored 0 with no criterion. A nonsense or frameshift variant cannot produce a constitutively active protein, so a loss-of-function result in an oncogene shows no oncogenic effect — the reading `SBS2` is written for. The consequence is taken from VEP's `mostSevereConsequence` on the queried variant, not from ClinMAVE's annotation, so a protein-level or coordinate match cannot attach the wrong consequence.
+
+  Deliberately limited to nonsense and frameshift. A *missense* loss-of-function is a measurement of reduced activity, which is weaker ground for asserting no oncogenic effect, and it is the difference between 4,061 variants and 30,000.
+
+  The rule inherits the risk of the OncoKB gene role: if a gene labelled oncogene is in fact acting as a tumour suppressor, the same variant should take `OVS1` +8 and we assert −4 instead. Genuinely dual-role genes do not reach the rule, since an unresolved role returns `not_available`. No second source is required for the label, because every other role-dependent criterion in the predictor relies on OncoKB alone.
+
+  Covers 4,061 variants across 58 genes cache-wide, and **none of the 545 variants in the evaluation reference sets**, so it changes no measured metric.
+
+- **New match type, `genomic`: a GRCh38 coordinate fallback.** The lane was keyed on the MANE coding HGVS, with a protein-level fallback for missense. A non-coding variant has neither - a TERT promoter variant resolves to no gene symbol at all - so the lane stopped before it looked anything up, and the supplement's promoter rows were unreachable. Supplement rows are now also indexed by GRCh38 chromosome, position, reference and alternate, and that index is consulted whenever the transcript key finds nothing. When the match comes from there, the gene is taken from the matched rows. `matchedData.matchType` reports `genomic`.
+
+  The index covers the supplement only. The main cache is coding and the transcript key already reaches it; extending the fallback there is what would fix indel matching, and is not part of this change.
+
+- `clinmave_supplement_builder` now writes the study's **PubMed ID** rather than its DOI into the `Publication` column, so supplement rows resolve against the assay-scope table the same way main-cache rows do.
 
 ## [3.0.0] - 2026-12-17
 

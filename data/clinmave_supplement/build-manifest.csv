@@ -1,0 +1,3 @@
+gene,filename,bytes,sha256,rowsIn,rowsOut,rowsDropped,sourceFile
+IDH1,variants.IDH1.csv.gz,486,caa393daa48109c4ea0f4c5012edc34a98b10a36dca969232679e9ed91f4709f,12,12,0,Hanna_2021_Kircher_2019_IDH1_TERT.csv
+TERT,variants.TERT.csv.gz,23466,7824090d25ef2f1026e336422b47a33beaf5a4043d18c9f96c4dcb3f67cce43f,3896,3478,418,Hanna_2021_Kircher_2019_IDH1_TERT.csv
